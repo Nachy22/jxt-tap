@@ -92,3 +92,32 @@ CREATE TABLE IF NOT EXISTS topups (
   method VARCHAR(30) NOT NULL,          -- MTN Mobile Money, Airtel Money, USSD
   created_at TIMESTAMP DEFAULT NOW()
 );
+-- ===== JxtTap 2.0: mobility data layer =====
+CREATE EXTENSION IF NOT EXISTS postgis;
+
+CREATE TABLE IF NOT EXISTS location_pings (
+  id          BIGSERIAL PRIMARY KEY,
+  vehicle_id  TEXT NOT NULL,
+  route_id    TEXT NOT NULL,
+  geom        GEOGRAPHY(Point, 4326) NOT NULL,
+  speed_kmh   REAL,
+  recorded_at TIMESTAMPTZ NOT NULL,
+  source      TEXT NOT NULL CHECK (source IN ('device', 'sim')),
+  received_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_pings_route_time ON location_pings (route_id, recorded_at);
+CREATE INDEX IF NOT EXISTS idx_pings_geom ON location_pings USING GIST (geom);
+
+CREATE TABLE IF NOT EXISTS trip_events (
+  id          BIGSERIAL PRIMARY KEY,
+  vehicle_id  TEXT NOT NULL,
+  route_id    TEXT NOT NULL,
+  type        TEXT NOT NULL CHECK (type IN ('tap','cash_fare','full','seats_available','incident')),
+  subtype     TEXT CHECK (subtype IN ('accident','jam','roadblock','police_check')),
+  stop_id     TEXT,
+  geom        GEOGRAPHY(Point, 4326),
+  recorded_at TIMESTAMPTZ NOT NULL,
+  source      TEXT NOT NULL CHECK (source IN ('device', 'sim')),
+  received_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_events_route_type_time ON trip_events (route_id, type, recorded_at);

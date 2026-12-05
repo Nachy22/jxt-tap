@@ -1,0 +1,10 @@
+{
+  "name": "jxt-tap-simulator",
+  "version": "1.0.0",
+  "description": "JxtTap 2.0 minibus GPS & event simulator (Hawi)",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dry-run": "node index.js --dry-run --once"
+  }
+}

@@ -31,8 +31,10 @@ const processTransaction = async (req, res) => {
     }
 
     // 2. Look up the fare for this exact leg, plus readable stop names
+    //    JxtTap 2.0: also fetch the boarding stop's sequence_order for the stop ID
     const tariffResult = await client.query(
-      `SELECT t.fare, f.name AS from_stop_name, s.name AS to_stop_name
+      `SELECT t.fare, f.name AS from_stop_name, s.name AS to_stop_name,
+              f.sequence_order AS from_seq
        FROM tariffs t
        JOIN stops f ON f.id = t.from_stop_id
        JOIN stops s ON s.id = t.to_stop_id
@@ -46,7 +48,7 @@ const processTransaction = async (req, res) => {
       return res.status(404).json({ error: 'No fare set for this route stage' });
     }
 
-    const { fare, from_stop_name, to_stop_name } = tariffResult.rows[0];
+    const { fare, from_stop_name, to_stop_name, from_seq } = tariffResult.rows[0];
     const routeStage = `${from_stop_name} → ${to_stop_name}`;
 
     // 3. Look up the card and its linked account balance
@@ -101,6 +103,18 @@ const processTransaction = async (req, res) => {
        (card_id, driver_id, from_stop_id, to_stop_id, fare_amount, status)
        VALUES ($1, $2, $3, $4, $5, 'success')`,
       [card_id, driverId, current_from_stop_id, current_to_stop_id, fareAmount],
+    );
+
+    // JxtTap 2.0: also record this boarding as a 'tap' event for demand data
+    const routeCode = `R${current_route_id}`;
+    const stopCode = `${routeCode}-S${String(from_seq).padStart(2, '0')}`;
+    await client.query(
+      `INSERT INTO trip_events (vehicle_id, route_id, type, stop_id, recorded_at, source)
+       VALUES (
+         COALESCE((SELECT plate_number FROM vehicles WHERE driver_id = $1 LIMIT 1), 'DRIVER-' || $1::text),
+         $2, 'tap', $3, NOW(), 'device'
+       )`,
+      [driverId, routeCode, stopCode],
     );
 
     await client.query('COMMIT');

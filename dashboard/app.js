@@ -1,0 +1,461 @@
+/**
+ * JxtTap 2.0 Mobility Dashboard
+ *
+ * Implements API_CONTRACT.md sections 5 (REST), 6 (Socket.IO), and 8 (Mock mode).
+ * Switching from mock to live backend only requires changing the base URL.
+ */
+
+const STATUS_COLORS = {
+  free: '#10b981',
+  slow: '#f59e0b',
+  congested: '#ef4444',
+  unknown: '#64748b',
+};
+
+const state = {
+  mode: 'mock', // 'mock' | 'live'
+  baseUrl: 'http://localhost:3000',
+  selectedRoute: 'ALL',
+  routesGeoJson: null,
+  segments: [],
+  vehicles: new Map(),
+  alerts: [],
+  busyStops: [],
+  peakHours: [],
+  socket: null,
+};
+
+// --- Map Setup ---
+const map = L.map('map').setView([9.015, 38.775], 13);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19,
+  attribution: '&copy; OpenStreetMap contributors',
+}).addTo(map);
+
+const layers = {
+  segments: L.layerGroup().addTo(map),
+  stops: L.layerGroup().addTo(map),
+  vehicles: L.layerGroup().addTo(map),
+};
+
+// --- DOM Elements ---
+const routeFilterEl = document.getElementById('routeFilter');
+const modeSelectEl = document.getElementById('modeSelect');
+const apiUrlWrapEl = document.getElementById('apiUrlWrap');
+const apiBaseUrlEl = document.getElementById('apiBaseUrl');
+const connectBtnEl = document.getElementById('connectBtn');
+const statusBadgeEl = document.getElementById('statusBadge');
+const statusTextEl = document.getElementById('statusText');
+
+// --- Data Fetching (Section 5 & Section 8) ---
+async function fetchJson(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  return res.json();
+}
+
+function endpointUrl(kind) {
+  if (state.mode === 'mock') {
+    const mapFiles = {
+      routes: './mock/routes.json',
+      segments: './mock/segments-status.json',
+      vehicles: './mock/vehicles.json',
+      alerts: './mock/alerts.json',
+      busyStops: './mock/busy-stops.json',
+      peakHours: './mock/peak-hours.json',
+    };
+    return mapFiles[kind];
+  }
+
+  const base = state.baseUrl.replace(/\/$/, '');
+  const routeParam = state.selectedRoute !== 'ALL' ? `routeId=${encodeURIComponent(state.selectedRoute)}&` : '';
+  const today = new Date().toISOString().slice(0, 10);
+  const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+
+  switch (kind) {
+    case 'routes':
+      return `${base}/api/v1/routes`;
+    case 'segments':
+      return `${base}/api/v1/segments/status`;
+    case 'vehicles':
+      return `${base}/api/v1/vehicles`;
+    case 'alerts':
+      return `${base}/api/v1/alerts`;
+    case 'busyStops':
+      return `${base}/api/v1/stats/busy-stops?${routeParam}from=${weekAgo}&to=${today}`;
+    case 'peakHours':
+      return `${base}/api/v1/stats/peak-hours?${routeParam}from=${weekAgo}&to=${today}`;
+    default:
+      throw new Error(`Unknown endpoint kind: ${kind}`);
+  }
+}
+
+async function loadAllData() {
+  try {
+    const [routes, segRes, vehRes, alertRes, stopsRes, hoursRes] = await Promise.all([
+      fetchJson(endpointUrl('routes')),
+      fetchJson(endpointUrl('segments')),
+      fetchJson(endpointUrl('vehicles')),
+      fetchJson(endpointUrl('alerts')),
+      fetchJson(endpointUrl('busyStops')),
+      fetchJson(endpointUrl('peakHours')),
+    ]);
+
+    state.routesGeoJson = routes;
+    state.segments = segRes.segments || [];
+    state.vehicles = new Map((vehRes.vehicles || []).map(v => [v.vehicleId, v]));
+    state.alerts = alertRes.alerts || [];
+    state.busyStops = stopsRes.stops || [];
+    state.peakHours = hoursRes.hours || [];
+
+    populateRouteFilter();
+    renderAll();
+
+    setBadge(
+      state.mode === 'live' ? 'live' : 'mock',
+      state.mode === 'live' ? `Live · ${state.baseUrl}` : 'Mock Mode',
+    );
+  } catch (err) {
+    console.error('Failed to load dashboard data:', err);
+    setBadge('error', `Error: ${err.message}`);
+  }
+}
+
+function setBadge(kind, text) {
+  statusBadgeEl.className = `status-badge ${kind}`;
+  statusTextEl.textContent = text;
+}
+
+// --- Socket.IO Live Updates (Section 6) ---
+function disconnectSocket() {
+  if (state.socket) {
+    state.socket.disconnect();
+    state.socket = null;
+  }
+}
+
+function connectSocket() {
+  disconnectSocket();
+  if (state.mode !== 'live' || typeof window.io !== 'function') return;
+
+  const socket = window.io(state.baseUrl.replace(/\/$/, ''), {
+    transports: ['websocket', 'polling'],
+  });
+
+  socket.on('vehicle:position', vehicle => {
+    if (!vehicle?.vehicleId) return;
+    state.vehicles.set(vehicle.vehicleId, vehicle);
+    renderVehicles();
+    renderKpis();
+  });
+
+  socket.on('segment:status', segment => {
+    if (!segment?.segmentId) return;
+    const idx = state.segments.findIndex(s => s.segmentId === segment.segmentId);
+    if (idx >= 0) state.segments[idx] = segment;
+    else state.segments.push(segment);
+    renderRoutesAndSegments();
+    renderKpis();
+  });
+
+  socket.on('alert:new', alert => {
+    if (!alert?.alertId) return;
+    state.alerts.unshift(alert);
+    state.alerts = state.alerts.slice(0, 50);
+    renderAlerts();
+    renderKpis();
+  });
+
+  state.socket = socket;
+}
+
+// --- Geometry Helpers ---
+function extractRoutesAndStops() {
+  const routes = new Map();
+  const stops = [];
+  for (const f of state.routesGeoJson?.features || []) {
+    const p = f.properties || {};
+    if (p.kind === 'route' && f.geometry?.type === 'LineString') {
+      routes.set(p.routeId, {
+        ...p,
+        coordinates: f.geometry.coordinates, // [lng, lat]
+        stops: [],
+      });
+    }
+  }
+  for (const f of state.routesGeoJson?.features || []) {
+    const p = f.properties || {};
+    if (p.kind === 'stop' && f.geometry?.type === 'Point') {
+      const stop = {
+        ...p,
+        lng: f.geometry.coordinates[0],
+        lat: f.geometry.coordinates[1],
+      };
+      stops.push(stop);
+      if (routes.has(p.routeId)) {
+        routes.get(p.routeId).stops.push(stop);
+      }
+    }
+  }
+  for (const r of routes.values()) {
+    r.stops.sort((a, b) => a.order - b.order);
+  }
+  return { routes, stops };
+}
+
+function closestCoordIndex(coords, targetLngLat) {
+  let bestIdx = 0;
+  let bestDist = Infinity;
+  coords.forEach(([lng, lat], idx) => {
+    const d = (lng - targetLngLat[0]) ** 2 + (lat - targetLngLat[1]) ** 2;
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = idx;
+    }
+  });
+  return bestIdx;
+}
+
+// --- Rendering ---
+function populateRouteFilter() {
+  const { routes } = extractRoutesAndStops();
+  const prev = state.selectedRoute;
+  routeFilterEl.innerHTML = '<option value="ALL">All Routes</option>';
+  for (const r of routes.values()) {
+    const opt = document.createElement('option');
+    opt.value = r.routeId;
+    opt.textContent = `${r.routeId} · ${r.name}`;
+    routeFilterEl.appendChild(opt);
+  }
+  routeFilterEl.value = routes.has(prev) || prev === 'ALL' ? prev : 'ALL';
+}
+
+function renderRoutesAndSegments() {
+  layers.segments.clearLayers();
+  layers.stops.clearLayers();
+
+  const { routes, stops } = extractRoutesAndStops();
+  const segMap = new Map(state.segments.map(s => [s.segmentId, s]));
+
+  for (const route of routes.values()) {
+    if (state.selectedRoute !== 'ALL' && route.routeId !== state.selectedRoute) continue;
+
+    // Draw each stop-to-stop segment with its congestion color
+    for (let i = 0; i < route.stops.length - 1; i += 1) {
+      const sA = route.stops[i];
+      const sB = route.stops[i + 1];
+      const segmentId = `${route.routeId}-S${String(sA.order).padStart(2, '0')}-S${String(sB.order).padStart(2, '0')}`;
+      const seg = segMap.get(segmentId);
+      const status = seg?.status || 'unknown';
+      const color = STATUS_COLORS[status] || STATUS_COLORS.unknown;
+
+      const idxA = closestCoordIndex(route.coordinates, [sA.lng, sA.lat]);
+      const idxB = closestCoordIndex(route.coordinates, [sB.lng, sB.lat]);
+      const start = Math.min(idxA, idxB);
+      const end = Math.max(idxA, idxB);
+      const latLngs = route.coordinates.slice(start, end + 1).map(([lng, lat]) => [lat, lng]);
+
+      const line = L.polyline(latLngs, { color, weight: 6, opacity: 0.88 });
+      const speedText = seg?.avgSpeedKmh != null ? `${seg.avgSpeedKmh} km/h` : 'N/A';
+      line.bindPopup(
+        `<strong>${segmentId}</strong><br>${sA.name} &rarr; ${sB.name}<br>Status: <b>${status}</b><br>Avg speed: ${speedText} (normal ${route.normalSpeedKmh} km/h)<br>Vehicles: ${seg?.vehicleCount ?? 0}`,
+      );
+      line.addTo(layers.segments);
+    }
+  }
+
+  for (const stop of stops) {
+    if (state.selectedRoute !== 'ALL' && stop.routeId !== state.selectedRoute) continue;
+    L.circleMarker([stop.lat, stop.lng], {
+      radius: 6,
+      color: '#0f172a',
+      weight: 2,
+      fillColor: '#f8fafc',
+      fillOpacity: 1,
+    })
+      .bindPopup(`<strong>${stop.name}</strong><br>${stop.stopId} (${stop.routeId})`)
+      .addTo(layers.stops);
+  }
+}
+
+function renderVehicles() {
+  layers.vehicles.clearLayers();
+  for (const v of state.vehicles.values()) {
+    if (state.selectedRoute !== 'ALL' && v.routeId !== state.selectedRoute) continue;
+    const isFull = v.status === 'full';
+    const marker = L.circleMarker([v.lat, v.lng], {
+      radius: 8,
+      color: '#ffffff',
+      weight: 2,
+      fillColor: isFull ? '#ef4444' : '#38bdf8',
+      fillOpacity: 0.95,
+    });
+    marker.bindPopup(
+      `<strong>${v.vehicleId}</strong> (${v.routeId})<br>Status: <b>${v.status}</b><br>Speed: ${v.speedKmh} km/h<br>Source: ${v.source}<br>Last seen: ${v.lastSeen}`,
+    );
+    marker.addTo(layers.vehicles);
+  }
+}
+
+function renderAlerts() {
+  const listEl = document.getElementById('alertsList');
+  const updatedEl = document.getElementById('alertsUpdated');
+  const filtered = state.alerts.filter(
+    a => state.selectedRoute === 'ALL' || a.routeId === state.selectedRoute,
+  );
+
+  updatedEl.textContent = `${filtered.length} shown`;
+  listEl.innerHTML = '';
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = '<li class="muted">No alerts for this selection.</li>';
+    return;
+  }
+
+  for (const a of filtered) {
+    const li = document.createElement('li');
+    li.className = `alert-item ${a.kind}`;
+    const timeStr = new Date(a.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    li.innerHTML = `
+      <div class="alert-meta">
+        <span>${a.routeId} · ${a.kind.toUpperCase()}${a.subtype ? ` (${a.subtype})` : ''}</span>
+        <span>${timeStr}</span>
+      </div>
+      <div class="alert-msg">${a.message}</div>
+    `;
+    li.addEventListener('click', () => {
+      if (typeof a.lat === 'number' && typeof a.lng === 'number') {
+        map.setView([a.lat, a.lng], 15);
+      }
+    });
+    listEl.appendChild(li);
+  }
+}
+
+function renderBusyStops() {
+  const tbody = document.getElementById('busyStopsBody');
+  const filtered = state.busyStops
+    .filter(s => state.selectedRoute === 'ALL' || s.stopId.startsWith(`${state.selectedRoute}-`))
+    .slice()
+    .sort((a, b) => b.boardings - a.boardings);
+
+  tbody.innerHTML = '';
+  for (const s of filtered) {
+    const routeId = s.stopId.split('-')[0];
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><strong>${s.name}</strong> <span class="muted">(${s.stopId})</span></td>
+      <td>${routeId}</td>
+      <td>${s.boardings.toLocaleString()}</td>
+      <td>${Math.round(s.cashShare * 100)}%</td>
+      <td>${s.fullReports}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+
+function renderPeakHours() {
+  const container = document.getElementById('peakHoursChart');
+  const maxBoardings = Math.max(1, ...state.peakHours.map(h => h.boardings));
+  container.innerHTML = '';
+
+  for (const h of state.peakHours) {
+    const pct = Math.round((h.boardings / maxBoardings) * 100);
+    const isSlow = h.avgSpeedKmh < 15;
+    const row = document.createElement('div');
+    row.className = 'peak-row';
+    row.innerHTML = `
+      <span>${String(h.hour).padStart(2, '0')}:00</span>
+      <div class="peak-bar-track">
+        <div class="peak-bar-fill ${isSlow ? 'slow' : ''}" style="width: ${pct}%"></div>
+      </div>
+      <span class="muted">${h.boardings} · ${h.avgSpeedKmh} km/h</span>
+    `;
+    container.appendChild(row);
+  }
+}
+
+function renderKpis() {
+  const vehicles = Array.from(state.vehicles.values()).filter(
+    v => state.selectedRoute === 'ALL' || v.routeId === state.selectedRoute,
+  );
+  const fullCount = vehicles.filter(v => v.status === 'full').length;
+  document.getElementById('kpiVehicles').textContent = vehicles.length;
+  document.getElementById('kpiVehiclesSub').textContent = `${fullCount} full · ${vehicles.length - fullCount} seats available`;
+
+  const segments = state.segments.filter(
+    s => state.selectedRoute === 'ALL' || s.routeId === state.selectedRoute,
+  );
+  const congestedCount = segments.filter(s => s.status === 'congested').length;
+  const slowCount = segments.filter(s => s.status === 'slow').length;
+  document.getElementById('kpiCongested').textContent = congestedCount;
+  document.getElementById('kpiCongestedSub').textContent = `${slowCount} slow · ${segments.length} total`;
+
+  const alerts = state.alerts.filter(
+    a => state.selectedRoute === 'ALL' || a.routeId === state.selectedRoute,
+  );
+  document.getElementById('kpiAlerts').textContent = alerts.length;
+
+  const stops = state.busyStops.filter(
+    s => state.selectedRoute === 'ALL' || s.stopId.startsWith(`${state.selectedRoute}-`),
+  );
+  const totalBoardings = stops.reduce((acc, s) => acc + s.boardings, 0);
+  const weightedCash = stops.reduce((acc, s) => acc + s.boardings * s.cashShare, 0);
+  const cashPct = totalBoardings > 0 ? Math.round((weightedCash / totalBoardings) * 100) : 0;
+  document.getElementById('kpiBoardings').textContent = totalBoardings.toLocaleString();
+  document.getElementById('kpiCashShare').textContent = `Cash share: ${cashPct}%`;
+}
+
+function renderAll() {
+  renderRoutesAndSegments();
+  renderVehicles();
+  renderAlerts();
+  renderBusyStops();
+  renderPeakHours();
+  renderKpis();
+}
+
+// --- Event Listeners ---
+routeFilterEl.addEventListener('change', () => {
+  state.selectedRoute = routeFilterEl.value;
+  if (state.mode === 'live') {
+    loadAllData();
+  } else {
+    renderAll();
+  }
+});
+
+modeSelectEl.addEventListener('change', () => {
+  state.mode = modeSelectEl.value;
+  if (state.mode === 'live') {
+    apiUrlWrapEl.classList.remove('hidden');
+    state.baseUrl = apiBaseUrlEl.value.trim() || 'http://localhost:3000';
+    loadAllData();
+    connectSocket();
+  } else {
+    apiUrlWrapEl.classList.add('hidden');
+    disconnectSocket();
+    loadAllData();
+  }
+});
+
+connectBtnEl.addEventListener('click', () => {
+  state.baseUrl = apiBaseUrlEl.value.trim() || 'http://localhost:3000';
+  loadAllData();
+  connectSocket();
+});
+
+// Support URL query params: ?mode=live&api=http://localhost:3000
+const params = new URLSearchParams(window.location.search);
+if (params.get('mode') === 'live') {
+  state.mode = 'live';
+  modeSelectEl.value = 'live';
+  apiUrlWrapEl.classList.remove('hidden');
+  if (params.get('api')) {
+    state.baseUrl = params.get('api');
+    apiBaseUrlEl.value = state.baseUrl;
+  }
+  connectSocket();
+}
+
+loadAllData();

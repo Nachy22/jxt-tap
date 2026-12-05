@@ -1,0 +1,226 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [38.7525, 9.0331],
+          [38.7580, 9.0295],
+          [38.7642, 9.0254],
+          [38.7715, 9.0222],
+          [38.7804, 9.0206],
+          [38.7892, 9.0205],
+          [38.7985, 9.0208],
+          [38.8105, 9.0216],
+          [38.8220, 9.0225],
+          [38.8335, 9.0238]
+        ]
+      },
+      "properties": {
+        "kind": "route",
+        "routeId": "R1",
+        "name": "Route 23: Town – Megenagna – CMC",
+        "normalSpeedKmh": 30
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [38.7525, 9.0331]
+      },
+      "properties": {
+        "kind": "stop",
+        "stopId": "R1-S01",
+        "routeId": "R1",
+        "name": "Town",
+        "order": 1
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [38.7892, 9.0205]
+      },
+      "properties": {
+        "kind": "stop",
+        "stopId": "R1-S02",
+        "routeId": "R1",
+        "name": "Megenagna",
+        "order": 2
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [38.8335, 9.0238]
+      },
+      "properties": {
+        "kind": "stop",
+        "stopId": "R1-S03",
+        "routeId": "R1",
+        "name": "CMC",
+        "order": 3
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [38.7469, 9.0302],
+          [38.7510, 9.0215],
+          [38.7575, 9.0135],
+          [38.7613, 9.0108],
+          [38.7688, 9.0052],
+          [38.7765, 8.9998],
+          [38.7858, 8.9945],
+          [38.7950, 8.9890]
+        ]
+      },
+      "properties": {
+        "kind": "route",
+        "routeId": "R2",
+        "name": "Route 12: Merkato – Meskel Square – Bole",
+        "normalSpeedKmh": 28
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [38.7469, 9.0302]
+      },
+      "properties": {
+        "kind": "stop",
+        "stopId": "R2-S01",
+        "routeId": "R2",
+        "name": "Merkato",
+        "order": 1
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [38.7613, 9.0108]
+      },
+      "properties": {
+        "kind": "stop",
+        "stopId": "R2-S02",
+        "routeId": "R2",
+        "name": "Meskel Square",
+        "order": 2
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [38.7765, 8.9998]
+      },
+      "properties": {
+        "kind": "stop",
+        "stopId": "R2-S03",
+        "routeId": "R2",
+        "name": "Atlas",
+        "order": 3
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [38.7950, 8.9890]
+      },
+      "properties": {
+        "kind": "stop",
+        "stopId": "R2-S04",
+        "routeId": "R2",
+        "name": "Bole Medhanialem",
+        "order": 4
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [38.7636, 9.0442],
+          [38.7628, 9.0355],
+          [38.7618, 9.0260],
+          [38.7613, 9.0108],
+          [38.7605, 8.9985],
+          [38.7592, 8.9850],
+          [38.7580, 8.9720]
+        ]
+      },
+      "properties": {
+        "kind": "route",
+        "routeId": "R3",
+        "name": "Route 07: Shiro Meda – Arat Kilo – Kaliti",
+        "normalSpeedKmh": 32
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [38.7636, 9.0442]
+      },
+      "properties": {
+        "kind": "stop",
+        "stopId": "R3-S01",
+        "routeId": "R3",
+        "name": "Shiro Meda",
+        "order": 1
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [38.7628, 9.0355]
+      },
+      "properties": {
+        "kind": "stop",
+        "stopId": "R3-S02",
+        "routeId": "R3",
+        "name": "Arat Kilo",
+        "order": 2
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [38.7613, 9.0108]
+      },
+      "properties": {
+        "kind": "stop",
+        "stopId": "R3-S03",
+        "routeId": "R3",
+        "name": "Meskel Square",
+        "order": 3
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [38.7580, 8.9720]
+      },
+      "properties": {
+        "kind": "stop",
+        "stopId": "R3-S04",
+        "routeId": "R3",
+        "name": "Kaliti",
+        "order": 4
+      }
+    }
+  ]
+}

@@ -6,6 +6,7 @@ const pool = require('./src/db');
 const transactionRoutes = require('./src/routes/transactionRoutes');
 const driverRoutes = require('./src/routes/driverRoutes');
 const routeRoutes = require('./src/routes/routeRoutes');
+const telemetryRoutes = require('./src/routes/telemetryRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -21,6 +22,9 @@ app.get('/', (req, res) => {
 app.use('/transactions', transactionRoutes);
 app.use('/driver', driverRoutes);
 app.use('/routes', routeRoutes);
+
+// JxtTap 2.0: GPS pings and trip events (see API_CONTRACT.md)
+app.use('/api/v1', telemetryRoutes);
 
 // Test database connection
 pool.query('SELECT NOW()', (err, res) => {

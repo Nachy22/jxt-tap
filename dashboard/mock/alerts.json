@@ -1,0 +1,48 @@
+{
+  "alerts": [
+    {
+      "alertId": "A-0014",
+      "kind": "congestion",
+      "subtype": null,
+      "routeId": "R1",
+      "segmentId": "R1-S02-S03",
+      "lat": 9.0216,
+      "lng": 38.8105,
+      "message": "Heavy congestion detected between Megenagna and CMC (avg 9.5 km/h)",
+      "timestamp": "2026-12-08T07:44:30Z"
+    },
+    {
+      "alertId": "A-0013",
+      "kind": "incident",
+      "subtype": "accident",
+      "routeId": "R2",
+      "segmentId": "R2-S03-S04",
+      "lat": 8.9945,
+      "lng": 38.7858,
+      "message": "Accident reported between Atlas and Bole Medhanialem",
+      "timestamp": "2026-12-08T07:43:02Z"
+    },
+    {
+      "alertId": "A-0012",
+      "kind": "full",
+      "subtype": null,
+      "routeId": "R1",
+      "segmentId": "R1-S02-S03",
+      "lat": 9.0205,
+      "lng": 38.7892,
+      "message": "BUS-02 reported full at Megenagna; commuters waiting",
+      "timestamp": "2026-12-08T07:41:15Z"
+    },
+    {
+      "alertId": "A-0011",
+      "kind": "incident",
+      "subtype": "police_check",
+      "routeId": "R3",
+      "segmentId": "R3-S02-S03",
+      "lat": 9.0260,
+      "lng": 38.7618,
+      "message": "Police check reported between Arat Kilo and Meskel Square",
+      "timestamp": "2026-12-08T07:36:40Z"
+    }
+  ]
+}
