@@ -1,0 +1,69 @@
+{
+  "updatedAt": "2026-12-08T07:45:00Z",
+  "segments": [
+    {
+      "segmentId": "R1-S01-S02",
+      "routeId": "R1",
+      "avgSpeedKmh": 24.5,
+      "normalSpeedKmh": 30,
+      "status": "free",
+      "vehicleCount": 3
+    },
+    {
+      "segmentId": "R1-S02-S03",
+      "routeId": "R1",
+      "avgSpeedKmh": 9.5,
+      "normalSpeedKmh": 30,
+      "status": "congested",
+      "vehicleCount": 3
+    },
+    {
+      "segmentId": "R2-S01-S02",
+      "routeId": "R2",
+      "avgSpeedKmh": 14.2,
+      "normalSpeedKmh": 28,
+      "status": "slow",
+      "vehicleCount": 2
+    },
+    {
+      "segmentId": "R2-S02-S03",
+      "routeId": "R2",
+      "avgSpeedKmh": 22.8,
+      "normalSpeedKmh": 28,
+      "status": "free",
+      "vehicleCount": 2
+    },
+    {
+      "segmentId": "R2-S03-S04",
+      "routeId": "R2",
+      "avgSpeedKmh": 8.1,
+      "normalSpeedKmh": 28,
+      "status": "congested",
+      "vehicleCount": 2
+    },
+    {
+      "segmentId": "R3-S01-S02",
+      "routeId": "R3",
+      "avgSpeedKmh": 26.0,
+      "normalSpeedKmh": 32,
+      "status": "free",
+      "vehicleCount": 2
+    },
+    {
+      "segmentId": "R3-S02-S03",
+      "routeId": "R3",
+      "avgSpeedKmh": 16.5,
+      "normalSpeedKmh": 32,
+      "status": "slow",
+      "vehicleCount": 2
+    },
+    {
+      "segmentId": "R3-S03-S04",
+      "routeId": "R3",
+      "avgSpeedKmh": null,
+      "normalSpeedKmh": 32,
+      "status": "unknown",
+      "vehicleCount": 1
+    }
+  ]
+}

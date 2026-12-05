@@ -1,0 +1,81 @@
+{
+  "stops": [
+    {
+      "stopId": "R1-S01",
+      "name": "Town",
+      "boardings": 1240,
+      "cashShare": 0.18,
+      "fullReports": 31
+    },
+    {
+      "stopId": "R1-S02",
+      "name": "Megenagna",
+      "boardings": 1580,
+      "cashShare": 0.22,
+      "fullReports": 44
+    },
+    {
+      "stopId": "R1-S03",
+      "name": "CMC",
+      "boardings": 890,
+      "cashShare": 0.15,
+      "fullReports": 19
+    },
+    {
+      "stopId": "R2-S01",
+      "name": "Merkato",
+      "boardings": 1720,
+      "cashShare": 0.31,
+      "fullReports": 52
+    },
+    {
+      "stopId": "R2-S02",
+      "name": "Meskel Square",
+      "boardings": 1410,
+      "cashShare": 0.19,
+      "fullReports": 28
+    },
+    {
+      "stopId": "R2-S03",
+      "name": "Atlas",
+      "boardings": 640,
+      "cashShare": 0.14,
+      "fullReports": 11
+    },
+    {
+      "stopId": "R2-S04",
+      "name": "Bole Medhanialem",
+      "boardings": 970,
+      "cashShare": 0.12,
+      "fullReports": 16
+    },
+    {
+      "stopId": "R3-S01",
+      "name": "Shiro Meda",
+      "boardings": 780,
+      "cashShare": 0.25,
+      "fullReports": 18
+    },
+    {
+      "stopId": "R3-S02",
+      "name": "Arat Kilo",
+      "boardings": 1120,
+      "cashShare": 0.20,
+      "fullReports": 27
+    },
+    {
+      "stopId": "R3-S03",
+      "name": "Meskel Square",
+      "boardings": 1350,
+      "cashShare": 0.17,
+      "fullReports": 33
+    },
+    {
+      "stopId": "R3-S04",
+      "name": "Kaliti",
+      "boardings": 910,
+      "cashShare": 0.24,
+      "fullReports": 21
+    }
+  ]
+}

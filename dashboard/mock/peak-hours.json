@@ -1,0 +1,15 @@
+{
+  "hours": [
+    { "hour": 6, "boardings": 210, "fullReports": 4, "avgSpeedKmh": 26.8 },
+    { "hour": 7, "boardings": 410, "fullReports": 12, "avgSpeedKmh": 14.2 },
+    { "hour": 8, "boardings": 520, "fullReports": 19, "avgSpeedKmh": 11.4 },
+    { "hour": 9, "boardings": 340, "fullReports": 8, "avgSpeedKmh": 18.6 },
+    { "hour": 10, "boardings": 230, "fullReports": 3, "avgSpeedKmh": 25.1 },
+    { "hour": 12, "boardings": 290, "fullReports": 5, "avgSpeedKmh": 22.4 },
+    { "hour": 15, "boardings": 260, "fullReports": 4, "avgSpeedKmh": 23.0 },
+    { "hour": 17, "boardings": 480, "fullReports": 16, "avgSpeedKmh": 12.1 },
+    { "hour": 18, "boardings": 540, "fullReports": 21, "avgSpeedKmh": 10.5 },
+    { "hour": 19, "boardings": 360, "fullReports": 9, "avgSpeedKmh": 16.9 },
+    { "hour": 20, "boardings": 180, "fullReports": 2, "avgSpeedKmh": 27.5 }
+  ]
+}

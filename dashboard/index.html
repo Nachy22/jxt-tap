@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JxtTap 2.0 – Transit Mobility Dashboard</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">JT</div>
+      <div>
+        <h1>JxtTap 2.0 Mobility Dashboard</h1>
+        <p class="subtitle">Addis Ababa Minibus Network · Live Telemetry &amp; Demand</p>
+      </div>
+    </div>
+
+    <div class="controls">
+      <label class="control-group">
+        <span>Route</span>
+        <select id="routeFilter">
+          <option value="ALL">All Routes</option>
+        </select>
+      </label>
+
+      <label class="control-group">
+        <span>Source</span>
+        <select id="modeSelect">
+          <option value="mock">Mock (dashboard/mock)</option>
+          <option value="live">Live Backend</option>
+        </select>
+      </label>
+
+      <div id="apiUrlWrap" class="control-group hidden">
+        <span>Backend URL</span>
+        <input id="apiBaseUrl" type="text" value="http://localhost:3000" placeholder="http://localhost:3000" />
+        <button id="connectBtn" type="button">Connect</button>
+      </div>
+
+      <div id="statusBadge" class="status-badge mock">
+        <span class="dot"></span>
+        <span id="statusText">Mock Mode</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="kpis" aria-label="Network summary">
+      <article class="kpi-card">
+        <span class="kpi-label">Active Vehicles</span>
+        <strong id="kpiVehicles" class="kpi-value">–</strong>
+        <span id="kpiVehiclesSub" class="kpi-sub">–</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Congested Segments</span>
+        <strong id="kpiCongested" class="kpi-value">–</strong>
+        <span id="kpiCongestedSub" class="kpi-sub">–</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Active Alerts</span>
+        <strong id="kpiAlerts" class="kpi-value">–</strong>
+        <span id="kpiAlertsSub" class="kpi-sub">Incidents &amp; capacity</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Total Boardings</span>
+        <strong id="kpiBoardings" class="kpi-value">–</strong>
+        <span id="kpiCashShare" class="kpi-sub">Cash share: –</span>
+      </article>
+    </section>
+
+    <section class="main-grid">
+      <div class="card map-card">
+        <div class="card-header">
+          <h2>Live Corridor &amp; Vehicle Map</h2>
+          <div class="legend">
+            <span><i class="swatch free"></i>Free (&ge;70%)</span>
+            <span><i class="swatch slow"></i>Slow (40–70%)</span>
+            <span><i class="swatch congested"></i>Congested (&lt;40%)</span>
+            <span><i class="swatch unknown"></i>Unknown</span>
+          </div>
+        </div>
+        <div id="map"></div>
+      </div>
+
+      <aside class="card alerts-card">
+        <div class="card-header">
+          <h2>Live Alerts</h2>
+          <span id="alertsUpdated" class="muted">–</span>
+        </div>
+        <ul id="alertsList" class="alerts-list"></ul>
+      </aside>
+    </section>
+
+    <section class="analytics-grid">
+      <div class="card">
+        <div class="card-header">
+          <h2>Busy Stops</h2>
+          <span class="muted">Tap + Cash Fare boardings</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Stop</th>
+                <th>Route</th>
+                <th>Boardings</th>
+                <th>Cash Share</th>
+                <th>Full Reports</th>
+              </tr>
+            </thead>
+            <tbody id="busyStopsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Peak Hours (Local Time)</h2>
+          <span class="muted">Boardings &amp; avg speed</span>
+        </div>
+        <div id="peakHoursChart" class="peak-chart"></div>
+      </div>
+    </section>
+  </main>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js" crossorigin=""></script>
+  <script src="app.js"></script>
+</body>
+</html>
