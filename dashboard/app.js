@@ -9,7 +9,7 @@ const STATUS_COLORS = {
   free: '#10b981',
   slow: '#f59e0b',
   congested: '#ef4444',
-  unknown: '#64748b',
+  unknown: '#94a3b8',
 };
 
 const state = {
@@ -268,7 +268,7 @@ function renderRoutesAndSegments() {
     if (state.selectedRoute !== 'ALL' && stop.routeId !== state.selectedRoute) continue;
     L.circleMarker([stop.lat, stop.lng], {
       radius: 6,
-      color: '#0f172a',
+      color: '#026b6b',
       weight: 2,
       fillColor: '#f8fafc',
       fillOpacity: 1,
@@ -287,7 +287,7 @@ function renderVehicles() {
       radius: 8,
       color: '#ffffff',
       weight: 2,
-      fillColor: isFull ? '#ef4444' : '#38bdf8',
+      fillColor: isFull ? '#fd6b0a' : '#026b6b',
       fillOpacity: 0.95,
     });
     marker.bindPopup(
