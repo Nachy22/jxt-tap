@@ -10,6 +10,11 @@ const fs = require('fs');
 const path = require('path');
 
 const INCIDENT_SUBTYPES = ['accident', 'jam', 'roadblock', 'police_check'];
+const BUSES_PER_ROUTE = 5;
+const SLOWDOWN_AFTER_MS = Number(process.env.SIM_SLOWDOWN_MS || 60000);
+const INCIDENT_AT_MS = Number(process.env.SIM_INCIDENT_AT_MS || 60000);
+const INCIDENT_COOLDOWN_MS = 180000; // at least 3 minutes between random incidents
+const RARE_INCIDENT_CHANCE_PER_TICK = 0.005;
 
 function parseArgs(argv) {
   const opts = {
@@ -113,42 +118,40 @@ function nearestStop(route, lat, lng, thresholdKm = 0.25) {
   return bestDist <= thresholdKm ? best : null;
 }
 
-function createFleet(routes) {
+function createFleet(routes, busesPerRoute = BUSES_PER_ROUTE) {
   const fleet = [];
   let busNum = 1;
 
   for (const route of routes) {
-    // 2-3 vehicles per route so segments can meet the >= 2 vehicle rule
-    const count = route.routeId === 'R1' ? 3 : 2;
-    for (let i = 0; i < count; i += 1) {
+    for (let i = 0; i < busesPerRoute; i += 1) {
       const vehicleId = `BUS-${String(busNum++).padStart(2, '0')}`;
       fleet.push({
         vehicleId,
         route,
-        progress: (i / count) * 0.85,
+        progress: (i / busesPerRoute) * 0.85,
         direction: i % 2 === 0 ? 1 : -1,
         isFull: false,
         lastStopId: null,
-        congestionBias: i === count - 1 ? 0.45 : 0.9,
+        congestionBias: 0.9 + (i % 3) * 0.05,
       });
     }
   }
   return fleet;
 }
 
-function stepFleet(fleet, intervalMs) {
+function stepFleet(fleet, intervalMs, elapsedMs = 0, simState = {}) {
   const now = new Date().toISOString();
   const pings = [];
   const events = [];
+  const isSlowdownPhase = elapsedMs >= SLOWDOWN_AFTER_MS;
 
   for (const bus of fleet) {
     const { route } = bus;
-    // Simulate a slow/congested zone in the second half of R1 & R2
-    const inSlowZone =
-      (route.routeId === 'R1' || route.routeId === 'R2') && bus.progress > 0.55;
+    // Start traffic normal across all routes; after SLOWDOWN_AFTER_MS, slow down the second half
+    const inSlowZone = isSlowdownPhase && bus.progress > 0.45;
     const speedFactor = inSlowZone
-      ? 0.25 + Math.random() * 0.2
-      : bus.congestionBias * (0.8 + Math.random() * 0.35);
+      ? 0.12 + Math.random() * 0.15
+      : bus.congestionBias * (0.9 + Math.random() * 0.2);
     const speedKmh = Number((route.normalSpeedKmh * speedFactor).toFixed(1));
 
     // Advance progress proportionally to speed and interval
@@ -225,22 +228,40 @@ function stepFleet(fleet, intervalMs) {
         });
       }
     }
+  }
 
-    // Rare incident report (~3% chance per tick across fleet)
-    if (Math.random() < 0.03) {
-      const subtype = INCIDENT_SUBTYPES[Math.floor(Math.random() * INCIDENT_SUBTYPES.length)];
-      events.push({
-        vehicleId: bus.vehicleId,
-        routeId: route.routeId,
-        type: 'incident',
-        subtype,
-        stopId: null,
-        lat,
-        lng,
-        timestamp: now,
-        source: 'sim',
-      });
-    }
+  // Trigger one scheduled incident at a set time, then keep random incidents very rare
+  const canTriggerScheduled =
+    !simState.scheduledIncidentSent && elapsedMs >= INCIDENT_AT_MS && fleet.length > 0;
+  const canTriggerRare =
+    simState.scheduledIncidentSent &&
+    elapsedMs - (simState.lastIncidentAtMs ?? -Infinity) >= INCIDENT_COOLDOWN_MS &&
+    Math.random() < RARE_INCIDENT_CHANCE_PER_TICK &&
+    fleet.length > 0;
+
+  if (canTriggerScheduled || canTriggerRare) {
+    const bus = canTriggerScheduled
+      ? fleet.find(b => b.progress > 0.45) || fleet[0]
+      : fleet[Math.floor(Math.random() * fleet.length)];
+    const { lat, lng } = interpolatePosition(bus.route.coordinates, bus.progress);
+    const subtype = canTriggerScheduled
+      ? 'jam'
+      : INCIDENT_SUBTYPES[Math.floor(Math.random() * INCIDENT_SUBTYPES.length)];
+
+    events.push({
+      vehicleId: bus.vehicleId,
+      routeId: bus.route.routeId,
+      type: 'incident',
+      subtype,
+      stopId: null,
+      lat,
+      lng,
+      timestamp: now,
+      source: 'sim',
+    });
+
+    if (canTriggerScheduled) simState.scheduledIncidentSent = true;
+    simState.lastIncidentAtMs = elapsedMs;
   }
 
   return { pings, events };
@@ -259,8 +280,9 @@ async function postJson(url, payload) {
   return JSON.parse(text);
 }
 
-async function runTick(opts, fleet) {
-  const { pings, events } = stepFleet(fleet, opts.intervalMs);
+async function runTick(opts, fleet, startTimeMs, simState) {
+  const elapsedMs = Date.now() - startTimeMs;
+  const { pings, events } = stepFleet(fleet, opts.intervalMs, elapsedMs, simState);
 
   if (opts.dryRun) {
     console.log(`[dry-run] ${new Date().toISOString()} | pings=${pings.length}, events=${events.length}`);
@@ -291,15 +313,20 @@ async function main() {
     throw new Error(`No routes found in ${opts.routesPath}`);
   }
   const fleet = createFleet(routes);
+  const startTimeMs = Date.now();
+  const simState = {
+    scheduledIncidentSent: false,
+    lastIncidentAtMs: -Infinity,
+  };
   console.log(
     `Loaded ${routes.length} routes and ${fleet.length} simulated buses. Target: ${opts.baseUrl} (interval=${opts.intervalMs}ms, dryRun=${opts.dryRun})`,
   );
 
-  await runTick(opts, fleet);
+  await runTick(opts, fleet, startTimeMs, simState);
   if (opts.once) return;
 
   setInterval(() => {
-    runTick(opts, fleet);
+    runTick(opts, fleet, startTimeMs, simState);
   }, opts.intervalMs);
 }
 
