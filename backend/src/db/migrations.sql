@@ -121,3 +121,17 @@ CREATE TABLE IF NOT EXISTS trip_events (
   received_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_events_route_type_time ON trip_events (route_id, type, recorded_at);
+
+-- ===== JxtTap 2.0: alerts (driver reports, detected congestion, full buses) =====
+CREATE TABLE IF NOT EXISTS alerts (
+  id          BIGSERIAL PRIMARY KEY,
+  kind        TEXT NOT NULL CHECK (kind IN ('incident', 'congestion', 'full')),
+  subtype     TEXT,
+  route_id    TEXT NOT NULL,
+  segment_id  TEXT,
+  geom        GEOGRAPHY(Point, 4326),
+  message     TEXT NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pings_time ON location_pings (recorded_at);

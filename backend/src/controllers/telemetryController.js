@@ -1,8 +1,21 @@
 const pool = require('../db');
+const network = require('../services/network');
+const vehicles = require('../services/vehicles');
+const { createAlert } = require('../services/alerts');
 
 const EVENT_TYPES = ['tap', 'cash_fare', 'full', 'seats_available', 'incident'];
 const INCIDENT_SUBTYPES = ['accident', 'jam', 'roadblock', 'police_check'];
+const INCIDENT_LABELS = {
+  accident: 'Accident',
+  jam: 'Traffic jam',
+  roadblock: 'Roadblock',
+  police_check: 'Police check',
+};
+const FULL_ALERT_COOLDOWN_MS = 10 * 60 * 1000; // at most one "full" alert per stop every 10 min
+const lastFullAlertAt = new Map(); // stopId -> time
+
 const isNum = v => typeof v === 'number' && !Number.isNaN(v);
+const sourceOf = item => (item.source === 'sim' ? 'sim' : 'device');
 
 // POST /api/v1/pings — batch of GPS points from driver app or simulator
 const recordPings = async (req, res) => {
@@ -15,26 +28,37 @@ const recordPings = async (req, res) => {
     return res.status(400).json({ error: 'each ping needs vehicleId, routeId, lat, lng and timestamp' });
   }
 
-  const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-    for (const p of pings) {
-      await client.query(
-        `INSERT INTO location_pings (vehicle_id, route_id, geom, speed_kmh, recorded_at, source)
-         VALUES ($1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography, $5, $6, $7)`,
-        [p.vehicleId, p.routeId, p.lng, p.lat, isNum(p.speedKmh) ? p.speedKmh : null,
-         p.timestamp, p.source === 'sim' ? 'sim' : 'device'],
-      );
-    }
-    await client.query('COMMIT');
-    return res.status(202).json({ accepted: pings.length });
+    // One query for the whole batch (much faster than one query per ping)
+    await pool.query(
+      `INSERT INTO location_pings (vehicle_id, route_id, geom, speed_kmh, recorded_at, source)
+       SELECT v, r, ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography, s, t, src
+       FROM UNNEST($1::text[], $2::text[], $3::float8[], $4::float8[], $5::real[], $6::timestamptz[], $7::text[])
+            AS x(v, r, lng, lat, s, t, src)`,
+      [
+        pings.map(p => p.vehicleId),
+        pings.map(p => p.routeId),
+        pings.map(p => p.lng),
+        pings.map(p => p.lat),
+        pings.map(p => (isNum(p.speedKmh) ? p.speedKmh : null)),
+        pings.map(p => p.timestamp),
+        pings.map(sourceOf),
+      ],
+    );
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
     console.error('Failed to record pings:', err);
     return res.status(500).json({ error: 'Internal server error' });
-  } finally {
-    client.release();
   }
+
+  // Live update: latest position of each bus in this batch
+  const latestByVehicle = new Map();
+  for (const p of pings) {
+    const prev = latestByVehicle.get(p.vehicleId);
+    if (!prev || Date.parse(p.timestamp) >= Date.parse(prev.timestamp)) latestByVehicle.set(p.vehicleId, p);
+  }
+  for (const p of latestByVehicle.values()) vehicles.updatePosition(p);
+
+  return res.status(202).json({ accepted: pings.length });
 };
 
 // POST /api/v1/events — taps, cash fares, full/seats, incident reports
@@ -55,30 +79,78 @@ const recordEvents = async (req, res) => {
     }
   }
 
-  const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-    for (const e of events) {
-      const hasPoint = isNum(e.lat) && isNum(e.lng);
-      await client.query(
-        `INSERT INTO trip_events (vehicle_id, route_id, type, subtype, stop_id, geom, recorded_at, source)
-         VALUES ($1, $2, $3, $4, $5,
-                 CASE WHEN $6::boolean THEN ST_SetSRID(ST_MakePoint($7::float8, $8::float8), 4326)::geography END,
-                 $9, $10)`,
-        [e.vehicleId, e.routeId, e.type, e.type === 'incident' ? e.subtype : null, e.stopId || null,
-         hasPoint, hasPoint ? e.lng : null, hasPoint ? e.lat : null,
-         e.timestamp, e.source === 'sim' ? 'sim' : 'device'],
-      );
-    }
-    await client.query('COMMIT');
-    return res.status(202).json({ accepted: events.length });
+    // One query for the whole batch
+    await pool.query(
+      `INSERT INTO trip_events (vehicle_id, route_id, type, subtype, stop_id, geom, recorded_at, source)
+       SELECT v, r, ty, st, stop,
+              CASE WHEN lng IS NOT NULL AND lat IS NOT NULL
+                   THEN ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography END,
+              t, src
+       FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
+                   $6::float8[], $7::float8[], $8::timestamptz[], $9::text[])
+            AS x(v, r, ty, st, stop, lng, lat, t, src)`,
+      [
+        events.map(e => e.vehicleId),
+        events.map(e => e.routeId),
+        events.map(e => e.type),
+        events.map(e => (e.type === 'incident' ? e.subtype : null)),
+        events.map(e => e.stopId || null),
+        events.map(e => (isNum(e.lat) && isNum(e.lng) ? e.lng : null)),
+        events.map(e => (isNum(e.lat) && isNum(e.lng) ? e.lat : null)),
+        events.map(e => e.timestamp),
+        events.map(sourceOf),
+      ],
+    );
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
     console.error('Failed to record events:', err);
     return res.status(500).json({ error: 'Internal server error' });
-  } finally {
-    client.release();
   }
+
+  // Live updates and alerts (saving already succeeded, so failures here are only logged)
+  for (const e of events) {
+    try {
+      if (e.type === 'full' || e.type === 'seats_available') {
+        vehicles.updateStatus(e.vehicleId, e.type);
+      }
+
+      if (e.type === 'incident') {
+        const hasPoint = isNum(e.lat) && isNum(e.lng);
+        const segment = hasPoint ? network.locateSegment(e.routeId, e.lat, e.lng) : null;
+        const where = segment
+          ? `between ${segment.fromStop.name} and ${segment.toStop.name}`
+          : `on ${network.getRoute(e.routeId)?.name || e.routeId}`;
+        await createAlert({
+          kind: 'incident',
+          subtype: e.subtype,
+          routeId: e.routeId,
+          segmentId: segment?.segmentId || null,
+          lat: hasPoint ? e.lat : null,
+          lng: hasPoint ? e.lng : null,
+          message: `${INCIDENT_LABELS[e.subtype]} reported ${where}`,
+        });
+      }
+
+      if (e.type === 'full' && e.stopId) {
+        const last = lastFullAlertAt.get(e.stopId) || 0;
+        if (Date.now() - last > FULL_ALERT_COOLDOWN_MS) {
+          lastFullAlertAt.set(e.stopId, Date.now());
+          const stop = network.getStop(e.stopId);
+          await createAlert({
+            kind: 'full',
+            routeId: e.routeId,
+            lat: stop?.lat ?? (isNum(e.lat) ? e.lat : null),
+            lng: stop?.lng ?? (isNum(e.lng) ? e.lng : null),
+            message: `Bus ${e.vehicleId} full at ${stop?.name || e.stopId}: passengers may be left waiting`,
+          });
+        }
+      }
+    } catch (err) {
+      console.error('Failed to process live update for event:', err);
+    }
+  }
+
+  return res.status(202).json({ accepted: events.length });
 };
 
 module.exports = { recordPings, recordEvents };
