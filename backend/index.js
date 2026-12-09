@@ -1,3 +1,4 @@
+const http = require('http');
 const express = require('express');
 const cors = require('cors');
 require('dotenv').config();
@@ -7,12 +8,15 @@ const transactionRoutes = require('./src/routes/transactionRoutes');
 const driverRoutes = require('./src/routes/driverRoutes');
 const routeRoutes = require('./src/routes/routeRoutes');
 const telemetryRoutes = require('./src/routes/telemetryRoutes');
+const realtime = require('./src/realtime');
+const network = require('./src/services/network');
+const congestion = require('./src/services/congestion');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 
 // Health check
 app.get('/', (req, res) => {
@@ -23,18 +27,24 @@ app.use('/transactions', transactionRoutes);
 app.use('/driver', driverRoutes);
 app.use('/routes', routeRoutes);
 
-// JxtTap 2.0: GPS pings and trip events (see API_CONTRACT.md)
+// JxtTap 2.0: GPS pings, trip events and dashboard data (see API_CONTRACT.md)
 app.use('/api/v1', telemetryRoutes);
 
-// Test database connection
+// JxtTap 2.0: load routes.geojson and start live updates (Socket.IO)
+network.load();
+const server = http.createServer(app);
+realtime.init(server);
+
+// Test database connection, then start congestion detection
 pool.query('SELECT NOW()', (err, res) => {
   if (err) {
     console.error('Database connection failed:', err);
   } else {
     console.log('Database connected successfully:', res.rows[0]);
+    congestion.start();
   }
 });
 
-app.listen(PORT, () => {
+server.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
 });
