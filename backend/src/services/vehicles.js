@@ -5,7 +5,7 @@ const realtime = require('../realtime');
 const positions = new Map(); // vehicleId -> vehicle object (API_CONTRACT.md 5.3)
 const statuses = new Map(); // vehicleId -> 'full' | 'seats_available'
 const shifts = new Map(); // vehicleId -> true while Start Trip active
-const { locateSegment } = require('./network');
+const { locateSegment, getRouteProgress } = require('./network');
 
 function push(vehicleId) {
   const v = positions.get(vehicleId);
@@ -25,6 +25,23 @@ function updatePosition(ping) {
   } catch {
     currentSegmentId = null;
   }
+
+  let routeProgress = null;
+  try {
+    routeProgress = getRouteProgress(ping.routeId, ping.lat, ping.lng);
+  } catch {
+    routeProgress = null;
+  }
+
+  let direction = current?.direction || 'unknown';
+  if (typeof routeProgress === 'number' && typeof current?.routeProgress === 'number') {
+    const delta = routeProgress - current.routeProgress;
+    if (delta > 0.02) direction = 'forward';
+    else if (delta < -0.02) direction = 'reverse';
+  } else if (ping.heading === 0) {
+    direction = current?.direction || 'unknown';
+  }
+
   positions.set(ping.vehicleId, {
     vehicleId: ping.vehicleId,
     routeId: ping.routeId,
@@ -34,6 +51,8 @@ function updatePosition(ping) {
     heading: typeof ping.heading === 'number' ? ping.heading : null,
     accuracy: typeof ping.accuracy === 'number' ? ping.accuracy : null,
     currentSegmentId,
+    routeProgress,
+    direction,
     lastStopId: current?.lastStopId || null,
     status: statuses.get(ping.vehicleId) || 'seats_available',
     lastSeen: ping.timestamp,

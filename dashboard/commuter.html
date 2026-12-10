@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JxtTap — Approaching buses</title>
+  <link rel="icon" type="image/png" href="./logo.png">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    :root { color-scheme: light; --teal:#026b6b; --ink:#173035; --muted:#64748b; --bg:#f5f7f8; --card:#fff; --stale:#94a3b8; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--ink); }
+    header { background:var(--teal); color:#fff; padding:16px; }
+    .brand { display:flex; align-items:center; gap:12px; max-width:760px; margin:0 auto; }
+    .brand-logo { width:44px; height:44px; border-radius:10px; background:#fff; object-fit:contain; flex-shrink:0; }
+    h1 { margin:0; font-size:22px; }
+    .subtitle { margin:3px 0 0; color:#d9f3f3; font-size:12px; }
+    main { padding:12px; max-width:760px; margin:0 auto; }
+    .card { background:var(--card); border-radius:14px; padding:12px; margin:12px 0; box-shadow:0 1px 5px rgba(0,0,0,.08); }
+    label { display:block; font-size:12px; font-weight:700; color:var(--muted); margin:8px 0 4px; }
+    select, button { width:100%; min-height:44px; border-radius:10px; border:1px solid #cbd5e1; background:#fff; padding:8px; font:inherit; }
+    .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+    .muted { color:var(--muted); font-size:12px; }
+    .error { color:#b91c1c; font-size:13px; margin-top:8px; }
+    .minibus-marker { background:transparent; border:0; }
+    .minibus-marker span { display:block; width:48px; height:26px; line-height:26px; border-radius:7px; background:var(--teal); color:#fff; border:2px solid #fff; box-shadow:0 1px 5px rgba(0,0,0,.35); text-align:center; font-size:11px; font-weight:800; letter-spacing:.5px; }
+    .minibus-marker.stale { opacity:.55; filter:grayscale(1); }
+    .leaflet-tooltip { background:#fff; border:1px solid #cbd5e1; color:var(--ink); font-size:11px; font-weight:600; }
+    .bus { border-top:1px solid #e2e8f0; padding:12px 0; }
+    .bus-top { display:flex; justify-content:space-between; gap:8px; align-items:flex-start; }
+    .eta { font-size:22px; font-weight:800; color:var(--teal); }
+    .label { font-size:13px; font-weight:700; }
+    .occupancy { display:inline-block; margin-top:4px; padding:3px 8px; border-radius:999px; background:#eef6f6; font-size:12px; }
+    .occupancy.full { background:#fee2e2; }
+    .occupancy.standing { background:#fef3c7; }
+    .occupancy.seats { background:#dcfce7; }
+    .occupancy.empty { background:#f1f5f9; }
+    .stale { opacity:.45; filter:grayscale(1); }
+    #map { height:260px; border-radius:12px; margin-top:10px; }
+    @media (max-width:420px) { .grid { grid-template-columns:1fr; } main { padding:8px; } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img class="brand-logo" src="./logo.png" alt="JxtTap logo">
+      <div>
+        <h1>JxtTap</h1>
+        <p class="subtitle">Approaching buses · No login · reading age shown</p>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section class="card">
+      <div class="grid">
+        <div><label for="routeSelect">Route</label><select id="routeSelect"></select></div>
+        <div><label for="stopSelect">Stop</label><select id="stopSelect"></select></div>
+      </div>
+      <div id="status" class="muted" role="status">Loading routes…</div>
+      <div id="error" class="error" role="alert"></div>
+    </section>
+    <section class="card"><div id="buses"><div class="muted">Loading approaching buses…</div></div></section>
+    <section class="card"><div id="map"></div></section>
+  </main>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/socket.io-client@4.8.1/dist/socket.io.min.js"></script>
+  <script src="./commuter.js"></script>
+</body>
+</html>

@@ -668,3 +668,105 @@ migration; retention satisfies storage bounds without a new billing service.
 Up `node backend/src/db/migrate.js` or `node backend/src/db/migrate-hazards.js`.
 Down `node backend/src/db/migrate-hazards-down.js`. SQL
 `hazard-migration.sql`, `hazard-migration-down.sql`.
+
+---
+
+## 14. Commuter visibility + conductor neighbor buses
+
+### Public approaching vehicles
+
+`GET /api/v1/public/routes/:id/vehicles` — no login / account required.
+
+Query params:
+- `stop_seq` optional stop `order`, stop id, or 1-based stop sequence; default first stop
+- `direction` optional `forward` (default) or `reverse`
+
+Response `{ route_id, stop_seq, stop_id, direction, vehicles }`. Vehicles are
+on-route and (when `stop_seq` is supplied) approaching that stop in `direction`.
+Sorted by `eta_minutes`. Vehicle fields are strictly whitelisted:
+`vehicle_id`, `route_id`, `direction`, `position` (`lat`,`lng`), `eta_minutes`,
+`occupancy` `{ state, estimated_load, source, is_stale }`, `updated_at`, `age_sec`.
+`occupancy.state` is `empty`, `seats`, `standing`, `full`, or `unknown`;
+`source` is `estimate` or `manual`. `age_sec` / `updated_at` report reading
+freshness; `is_stale` is true when age exceeds `PUBLIC_STALENESS_SEC`
+(default 180). `eta_minutes` is `null` when it cannot be estimated; ETA uses
+route distance + current speed, normal route speed fallback. `vehicle_id` is a
+vehicle plate/trip id, not a driver id. No driver names/ids/phones, conductor
+phone, passenger card ids, fares, revenue, earnings, raw events, or owner fields.
+
+Response cache TTL `PUBLIC_CACHE_TTL_MS` (default 10000); `X-Cache: HIT` /
+`MISS`; `Cache-Control: public, max-age=...`; key = route + `stop_seq` +
+`direction`. Rate limit `PUBLIC_RATE_LIMIT_MAX` (default 120) per
+`PUBLIC_RATE_LIMIT_WINDOW_MS` (default 60000) per client/IP; excess requests
+`429` + `Retry-After`. Cache is in-memory per backend instance; shared Redis /
+Render Key Value can replace it when scaled. No vendor cost added.
+
+Commuter page `dashboard/commuter.html` (or `/commuter.html` when the dashboard
+root is mounted; `/dashboard/commuter.html` when `dashboard/` is served from the
+repository root) or direct static file: no login; mobile-first; pick
+route + stop; compact approaching list + map. Occupancy labels `Empty`,
+`Seats Available`, `Standing Room Only`, `Full`, `Unknown`. Reading `age_sec` /
+last update shown; readings older than `PUBLIC_STALENESS_SEC`, `is_stale`, or
+unknown age are visually greyed/dimmed. Loading + error states; last synced
+readings retained on connection errors; automatic retry; Socket.IO `connect`,
+`reconnect`, `vehicle:position`, `occupancy`, `segment:status` trigger sync;
+`reconnect:true`; periodic refresh + `online`. Socket.IO sync re-fetches
+sanitized REST output; no commuter push, ticketing, reservations, native app,
+owner earnings, or rider fare screens. `?api=` can select backend base URL.
+
+### Conductor neighbors + headway
+
+`GET /api/v1/vehicles/:id/neighbors` returns sanitized `vehicle_id`, `route_id`,
+`direction`, `ahead`, `behind`, `gap_sec_ahead`, `gap_sec_behind`,
+`bunching_ahead`, `gap_behind`, `sms_preview`, `updated_at`, `age_sec`.
+`ahead` / `behind` are `null` or neighbor vehicle output + `gap_sec`; matching
+is restricted to same route + direction; already ordered by route progress;
+`gap_sec` is time gap estimated from spacing + speed. Neighbor `occupancy`
+(`state`, `estimated_load`, `source`, `is_stale`), `updated_at`, `age_sec`, and
+sanitized `position` are included. Unknown/off-route positions cannot confirm
+neighbors. Forbidden fields are removed.
+
+Events:
+- `bunching_ahead` when `ahead.gap_sec <= HEADWAY_BUNCHING_THRESHOLD_SEC`
+  (default 180)
+- `gap_behind` when no `behind` or `behind.gap_sec >=
+  HEADWAY_GAP_THRESHOLD_SEC` (default 900)
+- `cleared` emitted per event when spacing recovers; aliases `gap_behind` /
+  `bunching_ahead` clear independently.
+
+Per-vehicle + per-event cooldown `HEADWAY_EVENT_COOLDOWN_MS` (default 600000)
+prevents SMS/alert spam; clears are not cooldown-blocked. Scheduler evaluates
+active tracked vehicles every `HEADWAY_EVALUATE_MS` (default 15000).
+Conditions evaluated separately per vehicle. No bunching SMS digests outside
+this per-vehicle alert; no commuter push.
+
+Conductor alert + data-free SMS `kind=incident`, `subtype=headway_bunching_ahead`,
+`headway_gap_behind`, `headway_cleared`, message + SMS
+`<= 160`-character GSM-7 ASCII, transliterated. SMS recipients are restricted to
+`recipient.vehicle_id === vehicleId`, registered `sms_consent`, active shift
+(`Start Trip`), and shared `sendSmsAlertToRoute` `uniquePerEvent`, retry,
+dispatch log + shared per-bus caps + `SMS_PROVIDER=ethio-telecom-direct`
+(Ethio Telecom Direct Bulk SMS `ETB 0.046/SMS` incl. 15% VAT in bulk tier per
+issue budget; no other vendor cost; shared profitable model costs unchanged).
+Example SMS `JxtTap: Bus ahead is 3 min away and full. Slow down.` Gap SMS
+`JxtTap: Large headway gap. Speed up only if safe.` Clear SMS `JxtTap:
+Spacing recovered.`. Rate-limited notices clear when spacing recovers.
+
+Conductor app panel `Nearby Buses`: bus ahead + bus behind on same route /
+direction, `gap_sec`, occupancy state, `age_sec` / `updated_at`; bunching +
+gap warnings; `sms_preview`; last synced readings retained on connection
+failure; automatic polling; no driver identity, phones, card/fare, earnings.
+Simulator fleet of 5 buses per route can verify nearest `ahead` / `behind` +
+gap + occupancy + age; injected `bunching_ahead` / `gap_behind` events verify
+trigger + `cleared`.
+
+### Privacy + infrastructure
+
+No new vendor; response caching 10s + rate limiting; public payloads are
+whitelists not redacted dumps. Linked account/contact data remains separate
+from trip/hazard logs. No camera, commuter tracking, seat reservation,
+municipal reporting, rider-facing alerts, or owner-facing earnings. Compact
+payloads target slow/intermittent connections; SMS uses registered conductors
+with explicit `sms_consent`. No live carrier or Render Postgres changes are
+implied by code; production needs shared cache + rate limits across multiple
+Render instances, real carrier verification, and battery/network measurement.
