@@ -118,6 +118,14 @@ function positionOnRoute(route, lat, lng) {
   return best;
 }
 
+function getRouteProgress(routeId, lat, lng) {
+  const route = routes.get(routeId);
+  if (!route || route.coordinates.length < 2) return null;
+  const { pos, distM } = positionOnRoute(route, lat, lng);
+  if (distM > MAX_OFF_ROUTE_METRES) return null;
+  return pos;
+}
+
 // Returns the segment a GPS point is on, or null if it is off the route
 function locateSegment(routeId, lat, lng) {
   const route = routes.get(routeId);
@@ -141,4 +149,5 @@ module.exports = {
   getSegment: segmentId => segmentsById.get(segmentId),
   getStop: stopId => stopsById.get(stopId),
   locateSegment,
+  getRouteProgress,
 };

@@ -157,6 +157,145 @@ test('road quality marks rough only after repeated spikes from multiple vehicles
   }
 });
 
+test('five buses per route expose accurate ahead/behind gaps, occupancy slots, age and privacy-safe fields', () => {
+  const visibility = require('../src/services/visibility');
+  const vehicles = require('../src/services/vehicles');
+  network.load();
+  const route = network.getRoute('R1');
+  const coords = route.coordinates;
+  const timestamp = new Date().toISOString();
+
+  const at = progress => {
+    const scaled = progress * (coords.length - 1);
+    const idx = Math.min(Math.floor(scaled), coords.length - 2);
+    const frac = scaled - idx;
+    const [lng1, lat1] = coords[idx];
+    const [lng2, lat2] = coords[idx + 1];
+    return { lat: lat1 + (lat2 - lat1) * frac, lng: lng1 + (lng2 - lng1) * frac };
+  };
+
+  for (let i = 0; i < 5; i += 1) {
+    const p = at((i / 5) * 0.85);
+    vehicles.updatePosition({
+      vehicleId: `BUS-${String(i + 1).padStart(2, '0')}`,
+      routeId: 'R1',
+      lat: p.lat,
+      lng: p.lng,
+      speedKmh: 30,
+      timestamp,
+    });
+  }
+
+  const nearby = visibility.enrichNeighbors ? visibility.neighborsForVehicle('BUS-03') : null;
+  assert.ok(nearby.ahead);
+  assert.ok(nearby.behind);
+  assert.equal(nearby.ahead.vehicle_id, 'BUS-04');
+  assert.equal(nearby.behind.vehicle_id, 'BUS-02');
+  assert.equal(typeof nearby.ahead.gap_sec, 'number');
+  assert.equal(typeof nearby.behind.gap_sec, 'number');
+  assert.equal(typeof nearby.ahead.age_sec, 'number');
+  assert.ok(nearby.ahead.occupancy == null || typeof nearby.ahead.occupancy.state === 'string');
+  assert.ok(nearby.sms_preview.length <= 160);
+  assert.equal(/[^\x20-\x7E]/.test(nearby.sms_preview), false);
+
+  const forbidden = /driver_id|driverId|driver_name|conductor_phone|card_uid|card_id|fare_amount|fareAmount|revenue|earnings/;
+  assert.equal(forbidden.test(JSON.stringify(nearby)), false);
+});
+
+test('headway gap event triggers per-vehicle notice and clears when spacing recovers', async () => {
+  const visibility = require('../src/services/visibility');
+  const vehicles = require('../src/services/vehicles');
+  const pool = require('../src/db');
+  const realtime = require('../src/realtime');
+  const originalQuery = pool.query;
+  const originalToRouteDrivers = realtime.toRouteDrivers;
+  const originalToDashboards = realtime.toDashboards;
+  const notices = [];
+  network.load();
+
+  const route = network.getRoute('R2');
+  const coords = route.coordinates;
+  const timestamp = new Date().toISOString();
+  const at = progress => {
+    const scaled = progress * (coords.length - 1);
+    const idx = Math.min(Math.floor(scaled), coords.length - 2);
+    const frac = scaled - idx;
+    const [lng1, lat1] = coords[idx];
+    const [lng2, lat2] = coords[idx + 1];
+    return { lat: lat1 + (lat2 - lat1) * frac, lng: lng1 + (lng2 - lng1) * frac };
+  };
+
+  pool.query = async sql => {
+    if (sql.includes('INSERT INTO alerts')) {
+      return { rows: [{ id: 999, kind: 'incident', subtype: null, route_id: 'R2', segment_id: null, lat: null, lng: null, message: 'x', created_at: new Date() }] };
+    }
+    return { rows: [] };
+  };
+  realtime.toDashboards = () => {};
+  realtime.toRouteDrivers = (_routeId, event, payload) => {
+    if (event === 'headway:notice') notices.push(payload);
+  };
+
+  try {
+    const p = at(0.4);
+    vehicles.updatePosition({ vehicleId: 'BUS-GAP', routeId: 'R2', lat: p.lat, lng: p.lng, speedKmh: 30, timestamp });
+    await visibility.evaluateHeadwayEvents('BUS-GAP', []);
+    assert.ok(notices.some(item => item.event === 'gap_behind'));
+    assert.ok(notices[0].sms_preview.length <= 160);
+
+    const behind = at(0.39);
+    vehicles.updatePosition({ vehicleId: 'BUS-GAP-BEHIND', routeId: 'R2', lat: behind.lat, lng: behind.lng, speedKmh: 30, timestamp });
+    await visibility.evaluateHeadwayEvents('BUS-GAP', []);
+    assert.ok(notices.some(item => item.event === 'cleared'));
+  } finally {
+    pool.query = originalQuery;
+    realtime.toRouteDrivers = originalToRouteDrivers;
+    realtime.toDashboards = originalToDashboards;
+  }
+});
+
+test('public cache + privacy whitelist', async () => {
+  const express = require('express');
+  const visibilityRoutes = require('../src/routes/visibilityRoutes');
+  const occupancy = require('../src/services/occupancy');
+  const originalGetAll = occupancy.getAllOccupancy;
+  occupancy.getAllOccupancy = async () => [];
+
+  const app = express();
+  app.use('/api/v1', visibilityRoutes);
+  const server = app.listen(0);
+  try {
+    const port = server.address().port;
+    const url = `http://127.0.0.1:${port}/api/v1/public/routes/R1/vehicles?stop_seq=1`;
+    const first = await fetch(url);
+    assert.equal(first.headers.get('x-cache'), 'MISS');
+    const second = await fetch(url);
+    assert.equal(second.headers.get('x-cache'), 'HIT');
+    const text = await second.text();
+    assert.equal(/driver_id|driverId|conductor_phone|card_uid|card_id|fare_amount|fareAmount|revenue|earnings/.test(text), false);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    occupancy.getAllOccupancy = originalGetAll;
+  }
+});
+
+test('rate limiter returns 429 on excess requests', async () => {
+  const express = require('express');
+  const { rateLimit } = require('../src/middleware/rateLimit');
+  const app = express();
+  app.get('/', rateLimit({ scope: `test-${Date.now()}`, max: 1, windowMs: 60_000 }), (req, res) => res.json({ ok: true }));
+  const server = app.listen(0);
+  try {
+    const port = server.address().port;
+    const first = await fetch(`http://127.0.0.1:${port}/`);
+    const second = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 429);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
 test('cleared congestion history records event duration', async () => {
   const pool = require('../src/db');
   const originalQuery = pool.query;

@@ -20,6 +20,7 @@ import {
   getDriverInfo,
   getCurrentRouteSegmentId,
   getHazards,
+  getNearbyBuses,
   getRouteLegs,
   setCurrentLeg,
   RouteLeg,
@@ -28,6 +29,8 @@ import {
   OccupancyState,
   Hazard,
   HazardType,
+  NearbyBus,
+  NearbyBuses,
 } from '../services/ApiService';
 import {
   getSetting,
@@ -75,6 +78,35 @@ const formatAge = (timestamp: string | null) => {
   return `${Math.round(mins / 60)}h ago`;
 };
 
+const formatGapSec = (value: number | null | undefined) => {
+  if (value == null) return 'unknown';
+  if (value < 60) return `${Math.round(value)}s`;
+  return `${Math.round((value / 60) * 10) / 10}m`;
+};
+
+const occupancyText = (value: string | undefined) => {
+  if (value === 'seats') return 'Seats available';
+  if (value === 'standing') return 'Standing room';
+  if (value === 'full') return 'Full';
+  if (value === 'empty') return 'Empty';
+  return 'Unknown';
+};
+
+const NeighborRow = ({ label, bus }: { label: string; bus: NearbyBus | null }) => (
+  <View style={styles.neighborRow}>
+    <Text style={styles.neighborLabel}>{label}</Text>
+    {bus ? (
+      <View style={styles.neighborBody}>
+        <Text style={styles.neighborGap}>Gap {formatGapSec(bus.gap_sec)}</Text>
+        <Text style={styles.hazardMeta}>{occupancyText(bus.occupancy?.state)}</Text>
+        <Text style={styles.hazardMeta}>Age {bus.age_sec == null ? formatAge(bus.updated_at || null) : `${bus.age_sec}s`}</Text>
+      </View>
+    ) : (
+      <Text style={styles.hazardMeta}>No bus</Text>
+    )}
+  </View>
+);
+
 const getGreeting = () => {
   const hour = new Date().getHours();
   if (hour < 12) return 'Good morning,';
@@ -105,6 +137,8 @@ const HomeScreen = ({ navigation }: any) => {
   const [smsConsent, setSmsConsent] = useState(false);
   const [occupancy, setOccupancy] = useState<Occupancy | null>(null);
   const [hazards, setHazards] = useState<Hazard[]>([]);
+  const [nearby, setNearby] = useState<NearbyBuses | null>(null);
+  const [nearbyError, setNearbyError] = useState<string | null>(null);
 
   const loadSummary = async () => {
     const summary = await getDriverSummary(driver.id);
@@ -136,6 +170,17 @@ const HomeScreen = ({ navigation }: any) => {
     setHazards(next);
   };
 
+  const loadNearby = async () => {
+    if (!vehicleId || !tracking.active) return;
+    const next = await getNearbyBuses(vehicleId);
+    if (next) {
+      setNearby(next);
+      setNearbyError(null);
+    } else {
+      setNearbyError('Nearby bus data unavailable; showing last synced reading.');
+    }
+  };
+
   useEffect(() => subscribeTracking(setTracking), []);
 
   useEffect(() => {
@@ -150,6 +195,18 @@ const HomeScreen = ({ navigation }: any) => {
     const timer = setInterval(loadHazards, 5000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!vehicleId || !tracking.active) {
+      setNearby(null);
+      setNearbyError(null);
+      return;
+    }
+    loadNearby();
+    const timer = setInterval(loadNearby, 5000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vehicleId, tracking.active]);
 
   useEffect(() => {
     let cancelled = false;
@@ -610,6 +667,18 @@ const HomeScreen = ({ navigation }: any) => {
           {hazards.length === 0 ? <Text style={styles.hazardMeta}>No hazards reported.</Text> : null}
         </View>
 
+        {/* Nearby Buses */}
+        <View style={styles.nearbyCard}>
+          <Text style={styles.occupancyTitle}>Nearby Buses</Text>
+          <NeighborRow label="Bus ahead" bus={nearby?.ahead || null} />
+          <NeighborRow label="Bus behind" bus={nearby?.behind || null} />
+          {nearby?.bunching_ahead ? <Text style={styles.headwayWarning}>Bunching ahead: {nearby.sms_preview}</Text> : null}
+          {nearby?.gap_behind ? <Text style={styles.headwayWarning}>Large gap behind</Text> : null}
+          {!nearby?.bunching_ahead && !nearby?.gap_behind ? <Text style={styles.hazardMeta}>Spacing normal</Text> : null}
+          {nearby?.sms_preview ? <Text style={styles.hazardMeta}>SMS preview: {nearby.sms_preview}</Text> : null}
+          {nearbyError ? <Text style={styles.trackingError}>{nearbyError}</Text> : null}
+        </View>
+
         {/* Scan button */}
         <View style={styles.scanButton}>
           <View style={styles.scanIconWrap}>
@@ -1033,6 +1102,43 @@ const styles = StyleSheet.create({
   },
   confirmHazardText: {
     color: colors.teal,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  nearbyCard: {
+    backgroundColor: colors.white,
+    marginHorizontal: 20,
+    marginTop: 16,
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  neighborRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    paddingVertical: 10,
+    gap: 12,
+  },
+  neighborLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textPrimary,
+  },
+  neighborBody: {
+    flexShrink: 1,
+  },
+  neighborGap: {
+    fontSize: 13,
+    color: colors.teal,
+    fontWeight: '600',
+  },
+  headwayWarning: {
+    marginTop: 8,
+    color: colors.error,
     fontSize: 12,
     fontWeight: '700',
   },

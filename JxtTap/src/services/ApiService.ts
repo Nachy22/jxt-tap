@@ -86,6 +86,38 @@ export type Hazard = {
   lng: number;
 };
 
+export type NearbyOccupancy = {
+  state: 'empty' | 'seats' | 'standing' | 'full' | 'unknown';
+  estimated_load: number;
+  source: 'estimate' | 'manual';
+  is_stale: boolean;
+};
+
+export type NearbyBus = {
+  vehicle_id: string;
+  route_id?: string;
+  direction?: 'forward' | 'reverse' | 'unknown';
+  position?: { lat: number; lng: number } | null;
+  eta_minutes?: number | null;
+  occupancy?: NearbyOccupancy;
+  updated_at?: string | null;
+  age_sec?: number | null;
+  gap_sec?: number | null;
+};
+
+export type NearbyBuses = {
+  vehicle_id: string;
+  route_id?: string;
+  direction?: 'forward' | 'reverse' | 'unknown';
+  ahead: NearbyBus | null;
+  behind: NearbyBus | null;
+  bunching_ahead: boolean;
+  gap_behind: boolean;
+  sms_preview: string;
+  updated_at?: string | null;
+  age_sec?: number | null;
+};
+
 export type HazardReport = {
   event_id: string;
   type: HazardType;
@@ -233,6 +265,17 @@ export const confirmHazard = async (
   } catch (error) {
     console.error('Network error confirming hazard:', error);
     return false;
+  }
+};
+
+export const getNearbyBuses = async (vehicleId: string): Promise<NearbyBuses | null> => {
+  try {
+    const response = await apiFetch(`/api/v1/vehicles/${encodeURIComponent(vehicleId)}/neighbors`);
+    if (!response.ok) return null;
+    return (await response.json()) as NearbyBuses;
+  } catch (error) {
+    console.error('Network error reading nearby buses:', error);
+    return null;
   }
 };
 
