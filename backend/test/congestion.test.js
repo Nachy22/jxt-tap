@@ -117,6 +117,46 @@ test('Ethio Telecom Direct adapter posts configured bulk SMS fields and reads pr
   }
 });
 
+test('hazard SMS is GSM-7 ASCII, <=160 chars, type + severity + ahead location', () => {
+  const hazards = require('../src/services/hazards');
+  const message = hazards.hazardSmsMessage({
+    type: 'broken_road',
+    severity: 'moderate',
+    where: 'Bole-Megenagna',
+  });
+  assert.ok(message.length <= 160);
+  assert.equal(/[^\x20-\x7E]/.test(message), false);
+  assert.ok(message.includes('Broken road ahead'));
+  assert.ok(message.includes('Bole-Megenagna'));
+  assert.ok(message.includes('moderate'));
+});
+
+test('road quality marks rough only after repeated spikes from multiple vehicles', async () => {
+  const hazards = require('../src/services/hazards');
+  const pool = require('../src/db');
+  const originalQuery = pool.query;
+  const segmentId = network.getSegments()[0].segmentId;
+  pool.query = async () => ({
+    rows: [{
+      route_segment_id: segmentId,
+      sample_count: 4,
+      vehicle_count: 2,
+      avg_intensity: 1.4,
+      max_intensity: 2,
+      last_updated_at: new Date().toISOString(),
+    }],
+  });
+  try {
+    const quality = (await hazards.getRoadQuality()).find(item => item.segmentId === segmentId);
+    assert.equal(quality.road_quality, 'rough');
+    assert.equal(typeof quality.road_quality_score, 'number');
+    assert.equal(quality.road_quality_sample_count, 4);
+    assert.equal(quality.vehicle_count, 2);
+  } finally {
+    pool.query = originalQuery;
+  }
+});
+
 test('cleared congestion history records event duration', async () => {
   const pool = require('../src/db');
   const originalQuery = pool.query;

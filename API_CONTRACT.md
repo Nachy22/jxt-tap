@@ -521,3 +521,150 @@ must not be set to a live provider.
 
 Up `node backend/src/db/migrate.js`; down `node backend/src/db/migrate-congestion-down.js`.
 SQL `congestion-migration.sql`, `congestion-migration-down.sql`.
+
+
+## 13. Hazards + road roughness
+
+### Hazard reports
+
+`POST /api/v1/hazards` requires device auth outside `DEMO_MODE`. Body:
+
+```json
+{
+  "event_id": "unique-client-uuid",
+  "type": "accident",
+  "route_id": "R1",
+  "route_segment_id": "R1-S01-S02",
+  "reporter_vehicle_id": "BUS-01",
+  "lat": 9.012,
+  "lng": 38.761,
+  "recorded_at": "2026-12-11T08:00:00Z",
+  "severity": "severe"
+}
+```
+
+`type` is `accident`, `flooding`, `roadblock`, `broken_road`, or `police_stop`.
+`route_segment_id` is verified against the loaded route network; it is inferred
+from GPS when absent or unmatched. `severity` is `moderate` or `severe`; defaults
+are `severe` for accident/flooding and `moderate` otherwise. `event_id` is
+unique; re-sending it returns the existing hazard without re-emitting or
+re-sending SMS. `route_id`, `lat`, `lng`, and `recorded_at` are required in app
+reports; `recorded_at` uses device time. `expires_at` is `recorded_at +
+HAZARD_TTL_MS` (default 30 minutes), not `received_at`. `received_at` is server
+receipt time. Unconfirmed active hazards are marked `cleared_at` at `expires_at`.
+Re-sending late offline reports computes expiry from `recorded_at`.
+
+Response `201 Created`, or `200 OK` for duplicate `event_id`, contains
+`hazard_id` (UUID), `event_id`, `type`, `location`, `lat`, `lng`, `route_id`,
+`route_segment_id`, `severity`, `reporter_vehicle_id`, `recorded_at`,
+`received_at`, `expires_at`, `cleared_at`, `confirmation_count`. CamelCase
+aliases are also returned. `cleared_at` is `null` while active.
+
+### Confirmations
+
+`POST /api/v1/hazards/:id/confirm` body:
+
+```json
+{ "confirm_event_id": "unique-confirmation-uuid", "vehicle_id": "BUS-02", "recorded_at": "..." }
+```
+
+`event_id` is accepted as an alias for `confirm_event_id`. `confirm_event_id` +
+`hazard_id` is idempotent in `hazard_confirmations`. A newly inserted
+confirmation increments `confirmation_count`. Confirmations by a vehicle that has
+not already confirmed extend `expires_at` by `HAZARD_CONFIRM_EXTEND_MS`
+(default `HAZARD_TTL_MS`). `recorded_at` defaults to server time for backend
+calls; app confirmations stamp device time. Off-shift restrictions apply to SMS
+targeting, not hazard history.
+
+`GET /api/v1/hazards?includeCleared=true&routeId=R1` returns `{ "hazards": [...] }`;
+`includeCleared=false` returns active hazards only. Active + cleared hazards are
+rendered on the operations map with type, severity, confirmation count, update
+age, route segment, and cleared state.
+
+### Targeted hazard SMS
+
+A newly created hazard emits `hazard:created`; confirmations emit
+`hazard:confirmed`; expiry or clearing emits `hazard:expired_or_cleared`. SMS
+recipients are registered conductors with `sms_consent`, on the hazard route,
+active shifts (`Start Trip`), currently on-route, and **ahead** of
+`route_segment_id` using segment position + heading. Already passed,
+opposite-direction, off-route, off-shift, unknown-position, and `Stop Trip`
+vehicles receive nothing. `HAZARD_REQUIRE_ACTIVE_SHIFT=false` disables only shift
+filtering.
+
+One SMS per hazard per vehicle, dispatched through the shared SMS provider
+(including `SMS_PROVIDER=ethio-telecom-direct`) with retry + durable
+`sms_messages`, shared per-bus daily total, per-minute, congestion-independent
+daily total, spend caps, and `SMS_MAX_RETRIES`. Shared per-bus daily total is
+`SMS_DAILY_MAX_PER_DEVICE`; other shared caps are `SMS_DAILY_MAX_TOTAL`,
+`SMS_DEVICE_RATE_PER_MINUTE`, `SMS_DAILY_SPEND_CAP`, `SMS_ESTIMATED_COST`.
+No separate hazard SMS budget is created.
+
+Template, max **160 GSM-7 ASCII**, English/transliterated, truncated:
+
+```text
+JxtTap: Accident ahead (Bole-Megenagna), severe. Slow down.
+```
+
+Type labels: `Accident`, `Flooding`, `Roadblock`, `Broken road`, `Police stop`.
+Affected stretch, type, severity, and `Slow down.` are included. No Unicode /
+Amharic UCS-2. No in-app FCM push; no rider-facing hazard view; no municipal
+reporting.
+
+### Passive roughness
+
+`POST /api/v1/telemetry/roughness` accepts `{ "events": [...] }` (`roughness`
+or `spikes` alias), at most 500 per batch. Each event requires `event_id`,
+`vehicle_id`, `route_id`, `lat`, `lng`, `recorded_at`, and
+`vertical_acceleration_mps2`; backend `acceleration_mps2`, `acceleration`, or
+`intensity` aliases are accepted. `speed_kmh`, `route_segment_id`, `source`
+(`device`/`sim`) are optional. `route_segment_id` is verified; otherwise GPS is
+matched. `event_id` is unique; duplicates are ignored. Response `202 Accepted`
+`{ "accepted": n, "duplicates": n }`.
+
+Android app (offline-first, shift-bound): accelerometer is subscribed only while
+`Start Trip` is active **and** speed is above `MOVING_SPEED_KMH`. Vertical
+acceleration spikes on the phone accelerometer z axis above
+`ROUGHNESS_SPIKE_THRESHOLD_MPS2` (2.5 m/s²; z-axis acceleration magnitude changes relative to resting gravity) are throttled
+to at least `ROUGHNESS_MIN_SPIKE_GAP_MS` (500 ms); sampling uses
+`ROUGHNESS_SAMPLE_INTERVAL_MS` (200 ms); batches use
+`ROUGHNESS_BATCH_MAX` (50) and `ROUGHNESS_FLUSH_INTERVAL_MS` (30 s). Spike
+payloads include `event_id`, `recorded_at`, current speed, GPS `lat`/`lng`,
+route + optional route segment. Failed sends remain in `pending_roughness`;
+`pending_hazards` and `pending_roughness` in `op-sqlite` preserve unique event
+ids. Local app hazard buttons are `Accident`, `Flooding`, `Roadblock`,
+`Broken Road`, `Police Stop`, active shift only; confirmations use unique
+`confirm_event_id`. Conductor phone/contact fields are not added to hazard or
+roughness logs. Access to sensors remains shift-bound; location permissions are
+shift-bound.
+
+### Segment `road_quality`
+
+`GET /api/v1/segments/status` adds per-segment `road_quality`
+(`good`, `fair`, `rough`, `unknown`), `road_quality_score` (numeric 0-100;
+0 when unknown), `road_quality_sample_count`, `sample_count`,
+`vehicle_count`, `road_quality_last_updated_at`, and `last_update_age_seconds`.
+CamelCase aliases `roadQuality`, `roadQualityScore`, `roadQualitySampleCount`,
+`roadQualityLastUpdatedAt` are returned.
+
+Quality uses recent roughness spikes in `ROAD_QUALITY_WINDOW_DAYS` (90).
+`rough` requires at least `ROUGHNESS_MIN_SPIKES` (2) spikes and
+`ROUGHNESS_MIN_VEHICLES` (2) distinct vehicles on the same verified route
+segment; unmatched segments can additionally be clustered in PostGIS
+(`ST_ClusterDBSCAN`) with spatial clustering query support. Other samples are
+`good`/`fair` by numeric score; no recent samples are `unknown`. Score rewards
+fewer/milder spikes. The operations map renders road quality + score + sample
+count + last-update age along route segments; road quality colors are used when
+congestion state is unknown. Last-update age is rendered. Dashboard congestion
+and hazard views refresh over polling; Socket.IO congestion events remain live.
+
+Raw roughness spikes are pruned after `ROUGHNESS_RETENTION_DAYS` (90); app
+offline queue retains at most 2000 pending roughness events; raw + segment
+history prune elsewhere remains separate. No 90-day rollup is created in this
+migration; retention satisfies storage bounds without a new billing service.
+
+### Reversible migration
+
+Up `node backend/src/db/migrate.js` or `node backend/src/db/migrate-hazards.js`.
+Down `node backend/src/db/migrate-hazards-down.js`. SQL
+`hazard-migration.sql`, `hazard-migration-down.sql`.

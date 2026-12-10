@@ -1,6 +1,7 @@
 import { PermissionsAndroid, Platform } from 'react-native';
 import BackgroundActions from 'react-native-background-actions';
 import Geolocation from '@react-native-community/geolocation';
+import { accelerometer, setUpdateIntervalForType } from 'react-native-sensors';
 
 import {
   MAX_PING_BATCH,
@@ -9,15 +10,20 @@ import {
   PING_INTERVAL_STOPPED_MS,
 } from '../config';
 import {
+  getQueuedHazardEvents,
   getQueuedPingCount,
   getQueuedPings,
+  getQueuedRoughness,
   getSetting,
   queuePing,
+  queueRoughnessEvent,
+  removeQueuedHazardEvents,
   removeQueuedPings,
+  removeQueuedRoughness,
   setSetting,
 } from './OfflineDb';
 import { ensureDeviceRegistered } from './DeviceService';
-import { sendPings, setVehicleShift } from './ApiService';
+import { confirmHazard, sendHazardReport, sendPings, sendRoughnessSpikes, setVehicleShift } from './ApiService';
 import { syncPendingOccupancy, requestOccupancyReset } from './OccupancyService';
 
 export type TrackingState = {
@@ -29,7 +35,7 @@ export type TrackingState = {
   lastError: string | null;
 };
 
-type Position = {
+export type Position = {
   latitude: number;
   longitude: number;
   speed?: number | null; // metres per second
@@ -46,7 +52,7 @@ export type TrackingParams = {
 // --- ping ids ---------------------------------------------------------------
 
 // Client-generated UUID v4 (pure JS; no crypto polyfill needed).
-function uuidV4(): string {
+export function uuidV4(): string {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, ch => {
     const random = Math.floor(Math.random() * 16);
     if (ch === 'x') return random.toString(16);
@@ -151,7 +157,7 @@ async function requestLocationPermissions(): Promise<boolean> {
 
 // --- location --------------------------------------------------------------
 
-function getCurrentPosition(): Promise<{ coords: Position; timestamp?: number }> {
+export function getCurrentPosition(): Promise<{ coords: Position; timestamp?: number }> {
   return new Promise((resolve, reject) => {
     Geolocation.getCurrentPosition(
       (pos: { coords: Position; timestamp?: number }) => resolve(pos),
@@ -175,6 +181,8 @@ async function recordFix(
       ? new Date(deviceTimestampMs).toISOString()
       : new Date().toISOString();
 
+  lastKnownPosition = pos;
+
   await queuePing({
     ping_id: uuidV4(),
     vehicle_id: params.vehicleId,
@@ -192,6 +200,48 @@ async function recordFix(
   await refreshQueued();
   return speedKmh ?? 0;
 }
+
+export const flushPendingHazards = async (): Promise<boolean> => {
+  try {
+    for (;;) {
+      const queued = await getQueuedHazardEvents(50);
+      if (queued.length === 0) break;
+      const sentIds: number[] = [];
+      for (const item of queued) {
+        const payload = JSON.parse(item.payload);
+        const ok = item.kind === 'confirm'
+          ? await confirmHazard(String(payload.hazard_id || payload.hazardId), payload)
+          : await sendHazardReport(payload);
+        if (!ok) break;
+        sentIds.push(item.id);
+      }
+      if (sentIds.length > 0) await removeQueuedHazardEvents(sentIds);
+      if (sentIds.length < queued.length || queued.length < 50) break;
+    }
+    return (await getQueuedHazardEvents(1)).length === 0;
+  } catch (error) {
+    console.error('Hazard sync failed:', error);
+    return false;
+  }
+};
+
+export const flushPendingRoughness = async (): Promise<boolean> => {
+  try {
+    for (;;) {
+      const queued = await getQueuedRoughness(ROUGHNESS_BATCH_MAX);
+      if (queued.length === 0) break;
+      const events = queued.map(item => JSON.parse(item.payload));
+      const ok = await sendRoughnessSpikes(events);
+      if (!ok) break;
+      await removeQueuedRoughness(queued.map(item => item.id));
+      if (queued.length < ROUGHNESS_BATCH_MAX) break;
+    }
+    return true;
+  } catch (error) {
+    console.error('Roughness sync failed:', error);
+    return false;
+  }
+};
 
 // Sends queued pings in chronological order, in batches, oldest first. Stops
 // at the first failure, leaving the rest queued. Sent pings are deleted only
@@ -224,6 +274,8 @@ export const flushPendingPings = async (): Promise<boolean> => {
       if (queued.length < MAX_PING_BATCH) break;
     }
     await syncPendingOccupancy();
+    await flushPendingHazards();
+    await flushPendingRoughness();
     return (await getQueuedPingCount()) === 0;
   } catch (error) {
     console.error('Ping sync failed:', error);
@@ -239,6 +291,27 @@ let foregroundTimeout: ReturnType<typeof setTimeout> | null = null;
 let currentSpeedKmh = 0;
 let startedBackground = false;
 let foregroundRunning = false;
+let lastKnownPosition: Position | null = null;
+let accelerometerSubscription: { unsubscribe: () => void } | null = null;
+let roughnessFlushTimer: ReturnType<typeof setInterval> | null = null;
+let lastRoughnessSpikeAt = 0;
+
+const ROUGHNESS_SAMPLE_INTERVAL_MS = 200;
+const ROUGHNESS_SPIKE_THRESHOLD_MPS2 = 2.5;
+const ROUGHNESS_MIN_SPIKE_GAP_MS = 500;
+const ROUGHNESS_BATCH_MAX = 50;
+const ROUGHNESS_FLUSH_INTERVAL_MS = 30_000;
+const GRAVITY_MPS2 = 9.80665;
+
+export type VerticalAccelerationSample = { x: number; y: number; z: number; timestamp?: number };
+
+export function isVerticalAccelerationSpike(
+  sample: VerticalAccelerationSample,
+  thresholdMps2 = ROUGHNESS_SPIKE_THRESHOLD_MPS2,
+): boolean {
+  if (!Number.isFinite(sample.z)) return false;
+  return Math.abs(Math.abs(sample.z) - GRAVITY_MPS2) >= thresholdMps2;
+}
 
 const sleep = (ms: number) =>
   new Promise<void>(resolve => {
@@ -250,9 +323,11 @@ async function trackTick(): Promise<void> {
   try {
     const pos = await getCurrentPosition();
     currentSpeedKmh = await recordFix(tripParams, pos.coords, pos.timestamp);
+    setAccelerometerCapture(currentSpeedKmh >= MOVING_SPEED_KMH);
   } catch {
     // No fix (tunnel, basement, timeout); keep queued pings.
     patchState({ lastError: 'No location fix' });
+    setAccelerometerCapture(false);
   }
   await flushPendingPings(); // retry whatever is queued
 }
@@ -275,6 +350,65 @@ async function foregroundLoop() {
   while (foregroundRunning) {
     await trackTick();
     await sleep(currentIntervalMs());
+  }
+}
+
+function handleAccelerometer(sample: VerticalAccelerationSample) {
+  if (!tripParams || currentSpeedKmh < MOVING_SPEED_KMH) return;
+  if (!isVerticalAccelerationSpike(sample)) return;
+  if (!lastKnownPosition) return;
+
+  const now = Date.now();
+  if (now - lastRoughnessSpikeAt < ROUGHNESS_MIN_SPIKE_GAP_MS) return;
+  lastRoughnessSpikeAt = now;
+
+  const eventId = uuidV4();
+  const recordedAt = new Date().toISOString();
+  const payload = {
+    event_id: eventId,
+    vehicle_id: tripParams.vehicleId,
+    route_id: `R${tripParams.routeId}`,
+    route_segment_id: null,
+    lat: lastKnownPosition.latitude,
+    lng: lastKnownPosition.longitude,
+    speed_kmh: currentSpeedKmh,
+    vertical_acceleration_mps2: sample.z,
+    acceleration_mps2: sample.z,
+    intensity: Math.max(0, Math.abs(Math.abs(sample.z) - GRAVITY_MPS2) / ROUGHNESS_SPIKE_THRESHOLD_MPS2),
+    recorded_at: recordedAt,
+    source: 'device',
+  };
+
+  queueRoughnessEvent(payload).catch(error => console.error('Could not queue roughness:', error));
+}
+
+function setAccelerometerCapture(enabled: boolean) {
+  if (enabled && !accelerometerSubscription) {
+    try {
+      setUpdateIntervalForType('accelerometer', ROUGHNESS_SAMPLE_INTERVAL_MS);
+      accelerometerSubscription = accelerometer.subscribe(handleAccelerometer);
+    } catch (error) {
+      console.warn('Accelerometer roughness sensing unavailable:', error);
+      accelerometerSubscription = null;
+    }
+  } else if (!enabled && accelerometerSubscription) {
+    accelerometerSubscription.unsubscribe();
+    accelerometerSubscription = null;
+  }
+}
+
+function startRoughnessSensing() {
+  if (roughnessFlushTimer) return;
+  roughnessFlushTimer = setInterval(() => {
+    flushPendingRoughness().catch(() => {});
+  }, ROUGHNESS_FLUSH_INTERVAL_MS);
+}
+
+function stopRoughnessSensing() {
+  setAccelerometerCapture(false);
+  if (roughnessFlushTimer) {
+    clearInterval(roughnessFlushTimer);
+    roughnessFlushTimer = null;
   }
 }
 
@@ -320,6 +454,7 @@ export const startTrip = async (params: TrackingParams): Promise<void> => {
     lastError: null,
   });
   await persistActive(true, params);
+  startRoughnessSensing();
   await flushPendingPings();
 
   try {
@@ -346,6 +481,7 @@ export const startTrip = async (params: TrackingParams): Promise<void> => {
 export const stopTrip = async (): Promise<void> => {
   const vehicleId = tripParams?.vehicleId || null;
   tripParams = null;
+  stopRoughnessSensing();
 
   if (startedBackground) {
     try {

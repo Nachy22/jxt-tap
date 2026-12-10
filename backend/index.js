@@ -12,9 +12,11 @@ const deviceRoutes = require('./src/routes/deviceRoutes');
 const smsRoutes = require('./src/routes/smsRoutes');
 const occupancyRoutes = require('./src/routes/occupancyRoutes');
 const congestionRoutes = require('./src/routes/congestionRoutes');
+const hazardRoutes = require('./src/routes/hazardRoutes');
 const realtime = require('./src/realtime');
 const network = require('./src/services/network');
 const congestion = require('./src/services/congestion');
+const hazards = require('./src/services/hazards');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -37,6 +39,7 @@ app.use('/api/v1', deviceRoutes);
 app.use('/api/v1', smsRoutes);
 app.use('/api/v1', occupancyRoutes);
 app.use('/api/v1', congestionRoutes);
+app.use('/api/v1', hazardRoutes);
 
 // JxtTap 2.0: load routes.geojson and start live updates (Socket.IO)
 network.load();
@@ -52,6 +55,7 @@ pool.query('SELECT NOW()', (err, res) => {
     const schedulerMode = process.env.CONGESTION_SCHEDULER || 'inline'; // inline | external | off
     if (schedulerMode === 'inline') congestion.start();
     else console.log(`Congestion scheduler: ${schedulerMode}`);
+    hazards.start();
   }
 });
 

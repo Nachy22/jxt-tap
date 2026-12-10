@@ -53,6 +53,27 @@ db.execute(`
 `);
 
 db.execute(`
+  CREATE TABLE IF NOT EXISTS pending_hazards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('report', 'confirm')),
+    payload TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+`);
+
+db.execute(`
+  CREATE TABLE IF NOT EXISTS pending_roughness (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL UNIQUE,
+    payload TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+`);
+
+db.execute(`
   CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -77,6 +98,23 @@ export type PendingPing = {
   heading: number | null;
   accuracy: number | null;
   recorded_at: string;
+};
+
+export type PendingHazardEvent = {
+  id: number;
+  event_id: string;
+  kind: 'report' | 'confirm';
+  payload: string;
+  recorded_at: string;
+  created_at: string;
+};
+
+export type PendingRoughnessEvent = {
+  id: number;
+  event_id: string;
+  payload: string;
+  recorded_at: string;
+  created_at: string;
 };
 
 export type StoredAlert = {
@@ -230,6 +268,87 @@ export const getAlertHistory = async (limit = 50) => {
     [limit],
   );
   return (result.rows ?? []) as unknown as StoredAlert[];
+};
+
+// --- Hazards + roughness ----------------------------------------------------
+
+export const queueHazardEvent = async (
+  kind: 'report' | 'confirm',
+  payload: Record<string, unknown>,
+  eventId?: string,
+) => {
+  const id =
+    eventId ||
+    String(
+      payload.event_id ||
+      payload.confirm_event_id ||
+      `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+  await db.execute(
+    `INSERT OR IGNORE INTO pending_hazards (event_id, kind, payload, recorded_at, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    [
+      id,
+      kind,
+      JSON.stringify(payload),
+      String(payload.recorded_at || new Date().toISOString()),
+      new Date().toISOString(),
+    ],
+  );
+};
+
+export const getQueuedHazardEvents = async (limit = 50) => {
+  const result = await db.execute(
+    `SELECT * FROM pending_hazards ORDER BY recorded_at ASC, id ASC LIMIT ?`,
+    [limit],
+  );
+  return (result.rows ?? []) as unknown as PendingHazardEvent[];
+};
+
+export const removeQueuedHazardEvents = async (ids: number[]) => {
+  if (ids.length === 0) return;
+  const placeholders = ids.map(() => '?').join(',');
+  await db.execute(`DELETE FROM pending_hazards WHERE id IN (${placeholders})`, ids);
+};
+
+export const queueRoughnessEvent = async (payload: Record<string, unknown>) => {
+  const eventId = String(payload.event_id || `${Date.now()}-${Math.random()}`);
+  await db.execute(
+    `INSERT OR IGNORE INTO pending_roughness (event_id, payload, recorded_at, created_at)
+     VALUES (?, ?, ?, ?)`,
+    [
+      eventId,
+      JSON.stringify(payload),
+      String(payload.recorded_at || new Date().toISOString()),
+      new Date().toISOString(),
+    ],
+  );
+
+  const countResult = await db.execute(`SELECT COUNT(*) as count FROM pending_roughness`);
+  const countRows = (countResult.rows ?? []) as unknown as { count: number }[];
+  const overflow = Number(countRows[0]?.count ?? 0) - 2000;
+  if (overflow > 0) {
+    await db.execute(
+      `DELETE FROM pending_roughness WHERE id IN (
+         SELECT id FROM pending_roughness ORDER BY recorded_at ASC, id ASC LIMIT ?
+       )`,
+      [overflow],
+    );
+  }
+};
+
+export const getQueuedRoughness = async (limit = 50) => {
+  const result = await db.execute(
+    `SELECT * FROM pending_roughness ORDER BY recorded_at ASC, id ASC LIMIT ?`,
+    [limit],
+  );
+  return (result.rows ?? []) as unknown as PendingRoughnessEvent[];
+};
+
+export const removeQueuedRoughness = async (ids: number[]) => {
+  if (ids.length === 0) return;
+  const placeholders = ids.map(() => '?').join(',');
+  await db.execute(`DELETE FROM pending_roughness WHERE id IN (${placeholders})`, ids);
 };
 
 // --- Settings --------------------------------------------------------------
