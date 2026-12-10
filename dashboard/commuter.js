@@ -15,6 +15,7 @@
   let socket = null;
   let refreshTimer = null;
   let lastVehicles = [];
+  let usingDemoRoutes = false;
   let map = null;
   let vehicleLayer = null;
   let routeLayer = null;
@@ -145,6 +146,24 @@
     return Boolean(vehicle.occupancy?.is_stale || vehicle.age_sec == null || vehicle.age_sec > STALE_SEC);
   }
 
+  function renderDemoVehicle() {
+    const route = selectedRoute();
+    if (!route?.coordinates?.length) return;
+    const [lng, lat] = route.coordinates[Math.floor(route.coordinates.length * 0.45)] || route.coordinates[0];
+    lastVehicles = [];
+    renderMap([{
+      vehicle_id: 'DEMO BUS',
+      route_id: route.routeId,
+      direction: 'forward',
+      position: { lat, lng },
+      eta_minutes: 3,
+      occupancy: { state: 'seats', estimated_load: 4, source: 'estimate', is_stale: true },
+      updated_at: null,
+      age_sec: null,
+    }]);
+    busesEl.innerHTML = '<article class="bus stale"><div class="label">DEMO BUS</div><div class="muted">Sample vehicle marker only; no live minibus reading.</div><span class="occupancy seats">Seats Available</span><div class="muted">ETA 3 min · sample</div></article>';
+  }
+
   function ageText(ageSec) {
     if (ageSec == null) return 'age unknown';
     if (ageSec < 60) return `${ageSec}s ago`;
@@ -198,11 +217,18 @@
     try {
       const url = `${API_BASE}/api/v1/public/routes/${encodeURIComponent(route.routeId)}/vehicles${query ? `?${query}` : ''}`;
       const data = await fetchJson(url);
-      renderVehicles(data.vehicles || []);
-      statusEl.textContent = `Updated ${new Date().toLocaleTimeString()} · ${(data.vehicles || []).length} approaching`;
+      const approaching = data.vehicles || [];
+      if (approaching.length === 0 && usingDemoRoutes) renderDemoVehicle();
+      else renderVehicles(approaching);
+      statusEl.textContent = usingDemoRoutes
+        ? 'Demo routes + sample vehicle · backend not connected'
+        : `Updated ${new Date().toLocaleTimeString()} · ${approaching.length} approaching`;
     } catch (err) {
-      errorEl.textContent = 'Could not refresh. Showing last synced readings; retrying…';
+      errorEl.textContent = usingDemoRoutes
+        ? 'Backend unavailable; showing demo routes + sample vehicle, not live data. Retrying…'
+        : 'Could not refresh. Showing last synced readings; retrying…';
       statusEl.textContent = 'Connection problem';
+      if (usingDemoRoutes) renderDemoVehicle();
     }
   }
 
@@ -230,6 +256,7 @@
     try {
       return await fetchJson(`${API_BASE}/api/v1/routes`);
     } catch (backendError) {
+      usingDemoRoutes = true;
       const mockUrl = new URL('./mock/routes.json', window.location.href).toString();
       return await fetchJson(mockUrl);
     }
