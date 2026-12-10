@@ -22,6 +22,10 @@
     .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
     .muted { color:var(--muted); font-size:12px; }
     .error { color:#b91c1c; font-size:13px; margin-top:8px; }
+    .minibus-marker { background:transparent; border:0; }
+    .minibus-marker span { display:block; width:48px; height:26px; line-height:26px; border-radius:7px; background:var(--teal); color:#fff; border:2px solid #fff; box-shadow:0 1px 5px rgba(0,0,0,.35); text-align:center; font-size:11px; font-weight:800; letter-spacing:.5px; }
+    .minibus-marker.stale { opacity:.55; filter:grayscale(1); }
+    .leaflet-tooltip { background:#fff; border:1px solid #cbd5e1; color:var(--ink); font-size:11px; font-weight:600; }
     .bus { border-top:1px solid #e2e8f0; padding:12px 0; }
     .bus-top { display:flex; justify-content:space-between; gap:8px; align-items:flex-start; }
     .eta { font-size:22px; font-weight:800; color:var(--teal); }

@@ -132,12 +132,19 @@
     for (const vehicle of vehicles || []) {
       if (!vehicle.position) continue;
       const stale = isStale(vehicle);
-      const marker = window.L.circleMarker([vehicle.position.lat, vehicle.position.lng], {
-        radius: 7,
-        color: stale ? '#94a3b8' : '#026b6b',
-        fillOpacity: stale ? 0.25 : 0.8,
+      const occupancyLabel = OCCUPANCY_LABELS[vehicle.occupancy?.state] || 'Unknown';
+      const etaLabel = vehicle.eta_minutes == null ? 'ETA unknown' : `ETA ${vehicle.eta_minutes} min`;
+      const marker = window.L.marker([vehicle.position.lat, vehicle.position.lng], {
+        icon: window.L.divIcon({
+          className: `minibus-marker ${stale ? 'stale' : ''}`,
+          html: '<span>BUS</span>',
+          iconSize: [48, 26],
+          iconAnchor: [24, 13],
+        }),
       });
-      marker.bindPopup(`ETA ${escapeHtml(vehicle.eta_minutes ?? 'unknown')} min · ${escapeHtml(OCCUPANCY_LABELS[vehicle.occupancy?.state] || 'Unknown')} · ${ageText(vehicle.age_sec)}`);
+      const summary = `${vehicle.vehicle_id} · ${etaLabel} · ${occupancyLabel}`;
+      marker.bindPopup(`<strong>${escapeHtml(vehicle.vehicle_id)}</strong><br>${escapeHtml(etaLabel)} · ${escapeHtml(occupancyLabel)}<br>Reading ${escapeHtml(ageText(vehicle.age_sec))}${stale ? ' · stale/sample' : ''}`);
+      marker.bindTooltip(summary, { permanent: true, direction: 'top', offset: [0, -12] });
       marker.addTo(vehicleLayer);
     }
   }
@@ -157,11 +164,11 @@
       direction: 'forward',
       position: { lat, lng },
       eta_minutes: 3,
-      occupancy: { state: 'seats', estimated_load: 4, source: 'estimate', is_stale: true },
-      updated_at: null,
-      age_sec: null,
+      occupancy: { state: 'seats', estimated_load: 4, source: 'estimate', is_stale: false },
+      updated_at: new Date().toISOString(),
+      age_sec: 0,
     }]);
-    busesEl.innerHTML = '<article class="bus stale"><div class="label">DEMO BUS</div><div class="muted">Sample vehicle marker only; no live minibus reading.</div><span class="occupancy seats">Seats Available</span><div class="muted">ETA 3 min · sample</div></article>';
+    busesEl.innerHTML = '<article class="bus"><div class="label">DEMO BUS</div><div class="muted">Sample vehicle marker only; no live minibus reading.</div><span class="occupancy seats">Seats Available</span><div class="muted">ETA 3 min · sample</div></article>';
   }
 
   function ageText(ageSec) {
