@@ -18,28 +18,62 @@ import {
   processTransaction,
   getDriverSummary,
   getDriverInfo,
+  getCurrentRouteSegmentId,
+  getHazards,
   getRouteLegs,
   setCurrentLeg,
   RouteLeg,
   getVehicleOccupancy,
   Occupancy,
   OccupancyState,
+  Hazard,
+  HazardType,
 } from '../services/ApiService';
-import { getSetting, queueTransaction, setSetting } from '../services/OfflineDb';
+import {
+  getSetting,
+  queueHazardEvent,
+  queueTransaction,
+  setSetting,
+} from '../services/OfflineDb';
 import { syncQueuedTransactions } from '../services/OfflineSync';
 import {
   requestCashFareOccupancy,
   requestOccupancyOverride,
 } from '../services/OccupancyService';
 import {
+  flushPendingHazards,
+  getCurrentPosition,
   startTrip,
   stopTrip,
   subscribeTracking,
   TrackingState,
+  uuidV4,
 } from '../services/TrackingService';
 import { DRIVER } from '../config';
 
 const driver = DRIVER;
+
+const HAZARD_BUTTONS: { type: HazardType; label: string }[] = [
+  { type: 'accident', label: 'Accident' },
+  { type: 'flooding', label: 'Flooding' },
+  { type: 'roadblock', label: 'Roadblock' },
+  { type: 'broken_road', label: 'Broken Road' },
+  { type: 'police_stop', label: 'Police Stop' },
+];
+
+const hazardLabel = (type: string) =>
+  HAZARD_BUTTONS.find(item => item.type === type)?.label || type.replace(/_/g, ' ');
+
+const formatAge = (timestamp: string | null) => {
+  if (!timestamp) return 'unknown';
+  const t = new Date(timestamp).getTime();
+  if (Number.isNaN(t)) return 'unknown';
+  const secs = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (secs < 60) return `${secs}s ago`;
+  const mins = Math.round(secs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  return `${Math.round(mins / 60)}h ago`;
+};
 
 const getGreeting = () => {
   const hour = new Date().getHours();
@@ -70,6 +104,7 @@ const HomeScreen = ({ navigation }: any) => {
   const [conductorPhone, setConductorPhone] = useState('');
   const [smsConsent, setSmsConsent] = useState(false);
   const [occupancy, setOccupancy] = useState<Occupancy | null>(null);
+  const [hazards, setHazards] = useState<Hazard[]>([]);
 
   const loadSummary = async () => {
     const summary = await getDriverSummary(driver.id);
@@ -96,6 +131,11 @@ const HomeScreen = ({ navigation }: any) => {
     if (next) setOccupancy(next);
   };
 
+  const loadHazards = async () => {
+    const next = await getHazards(true);
+    setHazards(next);
+  };
+
   useEffect(() => subscribeTracking(setTracking), []);
 
   useEffect(() => {
@@ -104,6 +144,12 @@ const HomeScreen = ({ navigation }: any) => {
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vehicleId]);
+
+  useEffect(() => {
+    loadHazards();
+    const timer = setInterval(loadHazards, 5000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -211,6 +257,78 @@ const HomeScreen = ({ navigation }: any) => {
       toStopId: currentToStopId,
     });
     await loadOccupancy();
+  };
+
+  const handleReportHazard = async (type: HazardType) => {
+    if (!tracking.active) {
+      Alert.alert('Start trip first', 'Hazard reporting is available during active shifts.');
+      return;
+    }
+    if (!routeId) {
+      Alert.alert('Route not ready', 'Try again in a moment.');
+      return;
+    }
+    if (!vehicleId) {
+      Alert.alert('No vehicle assigned', 'Ask your operator to assign a vehicle.');
+      return;
+    }
+
+    try {
+      const pos = await getCurrentPosition();
+      const recordedAt = new Date(
+        typeof pos.timestamp === 'number' && pos.timestamp > 0 ? pos.timestamp : Date.now(),
+      ).toISOString();
+      const eventId = uuidV4();
+      const speedKmh =
+        typeof pos.coords.speed === 'number' && pos.coords.speed >= 0
+          ? Math.round(pos.coords.speed * 3.6 * 10) / 10
+          : null;
+      const routeSegmentId = await getCurrentRouteSegmentId(vehicleId);
+
+      await queueHazardEvent('report', {
+        event_id: eventId,
+        type,
+        route_id: `R${routeId}`,
+        vehicle_id: vehicleId,
+        reporter_vehicle_id: vehicleId,
+        route_segment_id: routeSegmentId,
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        speed_kmh: speedKmh,
+        recorded_at: recordedAt,
+        source: 'device',
+      }, eventId);
+      const synced = await flushPendingHazards();
+      Alert.alert(
+        synced ? 'Hazard reported' : 'Saved offline',
+        synced ? 'Approaching vehicles will be checked.' : 'It will sync when connection returns.',
+      );
+      await loadHazards();
+    } catch {
+      Alert.alert('Could not report hazard', 'Check location permission and try again.');
+    }
+  };
+
+  const handleConfirmHazard = async (hazard: Hazard) => {
+    if (!tracking.active) {
+      Alert.alert('Start trip first', 'Confirmations are available during active shifts.');
+      return;
+    }
+    if (!vehicleId) {
+      Alert.alert('No vehicle assigned', 'Ask your operator to assign a vehicle.');
+      return;
+    }
+
+    const confirmEventId = uuidV4();
+    await queueHazardEvent('confirm', {
+      hazard_id: hazard.hazard_id,
+      confirm_event_id: confirmEventId,
+      event_id: confirmEventId,
+      vehicle_id: vehicleId,
+      recorded_at: new Date().toISOString(),
+    }, confirmEventId);
+    await flushPendingHazards();
+    await loadHazards();
   };
 
   const handleTrackingToggle = async () => {
@@ -447,6 +565,49 @@ const HomeScreen = ({ navigation }: any) => {
           {tracking.lastError ? (
             <Text style={styles.trackingError}>{tracking.lastError}</Text>
           ) : null}
+        </View>
+
+        {/* Hazards */}
+        <View style={styles.hazardCard}>
+          <Text style={styles.occupancyTitle}>Road hazards</Text>
+          <View style={styles.hazardButtons}>
+            {HAZARD_BUTTONS.map(item => (
+              <TouchableOpacity
+                key={item.type}
+                style={[styles.hazardButton, !tracking.active ? styles.disabledButton : null]}
+                onPress={() => handleReportHazard(item.type)}
+                disabled={!tracking.active}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.hazardButtonText}>{item.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {hazards.slice(0, 8).map(hazard => (
+            <View key={hazard.hazard_id} style={styles.hazardItem}>
+              <View style={styles.hazardItemHeader}>
+                <Text style={styles.hazardType}>{hazardLabel(hazard.type)}</Text>
+                <Text style={styles.hazardState}>{hazard.cleared_at ? 'cleared' : 'active'}</Text>
+              </View>
+              <Text style={styles.hazardMeta}>
+                {hazard.severity} · {hazard.confirmation_count} confirmations · {formatAge(hazard.recorded_at)}
+              </Text>
+              {hazard.route_segment_id ? (
+                <Text style={styles.hazardMeta}>{hazard.route_segment_id}</Text>
+              ) : null}
+              {!hazard.cleared_at ? (
+                <TouchableOpacity
+                  style={styles.confirmHazardButton}
+                  onPress={() => handleConfirmHazard(hazard)}
+                  disabled={!tracking.active}
+                >
+                  <Text style={styles.confirmHazardText}>Confirm</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ))}
+          {hazards.length === 0 ? <Text style={styles.hazardMeta}>No hazards reported.</Text> : null}
         </View>
 
         {/* Scan button */}
@@ -804,6 +965,76 @@ const styles = StyleSheet.create({
     marginTop: 4,
     fontSize: 12,
     color: colors.error,
+  },
+  hazardCard: {
+    backgroundColor: colors.white,
+    marginHorizontal: 20,
+    marginTop: 16,
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  hazardButtons: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12,
+    marginBottom: 8,
+  },
+  hazardButton: {
+    backgroundColor: colors.orange,
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  disabledButton: {
+    opacity: 0.45,
+  },
+  hazardButtonText: {
+    color: colors.white,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  hazardItem: {
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    paddingVertical: 10,
+  },
+  hazardItemHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  hazardType: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.textPrimary,
+  },
+  hazardState: {
+    fontSize: 12,
+    color: colors.teal,
+    fontWeight: '600',
+  },
+  hazardMeta: {
+    marginTop: 4,
+    fontSize: 12,
+    color: colors.textSecondary,
+  },
+  confirmHazardButton: {
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    borderWidth: 1,
+    borderColor: colors.teal,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  confirmHazardText: {
+    color: colors.teal,
+    fontSize: 12,
+    fontWeight: '700',
   },
   scanButton: {
     backgroundColor: colors.background,

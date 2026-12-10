@@ -11,6 +11,21 @@ const CONGESTION_STATE_COLORS = {
   unknown: '#94a3b8',
 };
 
+const ROAD_QUALITY_COLORS = {
+  good: '#10b981',
+  fair: '#f59e0b',
+  rough: '#ef4444',
+  unknown: '#94a3b8',
+};
+
+const HAZARD_COLORS = {
+  accident: '#ef4444',
+  flooding: '#3b82f6',
+  roadblock: '#f59e0b',
+  broken_road: '#a855f7',
+  police_stop: '#0ea5e9',
+};
+
 const STATUS_COLORS = {
   free: '#10b981',
   slow: '#f59e0b',
@@ -31,6 +46,7 @@ const state = {
   routesGeoJson: null,
   segments: [],
   vehicles: new Map(),
+  hazards: [],
   alerts: [],
   busyStops: [],
   peakHours: [],
@@ -48,6 +64,7 @@ const layers = {
   segments: L.layerGroup().addTo(map),
   stops: L.layerGroup().addTo(map),
   vehicles: L.layerGroup().addTo(map),
+  hazards: L.layerGroup().addTo(map),
 };
 
 // --- DOM Elements ---
@@ -73,6 +90,7 @@ function endpointUrl(kind) {
       segments: './mock/segments-status.json',
       vehicles: './mock/vehicles.json',
       alerts: './mock/alerts.json',
+      hazards: './mock/hazards.json',
       busyStops: './mock/busy-stops.json',
       peakHours: './mock/peak-hours.json',
     };
@@ -93,6 +111,8 @@ function endpointUrl(kind) {
       return `${base}/api/v1/vehicles`;
     case 'alerts':
       return `${base}/api/v1/alerts`;
+    case 'hazards':
+      return `${base}/api/v1/hazards?includeCleared=true`;
     case 'busyStops':
       return `${base}/api/v1/stats/busy-stops?${routeParam}from=${weekAgo}&to=${today}`;
     case 'peakHours':
@@ -104,11 +124,12 @@ function endpointUrl(kind) {
 
 async function loadAllData() {
   try {
-    const [routes, segRes, vehRes, alertRes, stopsRes, hoursRes] = await Promise.all([
+    const [routes, segRes, vehRes, alertRes, hazardRes, stopsRes, hoursRes] = await Promise.all([
       fetchJson(endpointUrl('routes')),
       fetchJson(endpointUrl('segments')),
       fetchJson(endpointUrl('vehicles')),
       fetchJson(endpointUrl('alerts')),
+      fetchJson(endpointUrl('hazards')),
       fetchJson(endpointUrl('busyStops')),
       fetchJson(endpointUrl('peakHours')),
     ]);
@@ -117,6 +138,7 @@ async function loadAllData() {
     state.segments = segRes.segments || [];
     state.vehicles = new Map((vehRes.vehicles || []).map(v => [v.vehicleId, v]));
     state.alerts = alertRes.alerts || [];
+    state.hazards = hazardRes.hazards || [];
     state.busyStops = stopsRes.stops || [];
     state.peakHours = hoursRes.hours || [];
 
@@ -175,6 +197,23 @@ function connectSocket() {
   socket.on('congestion:raised', () => { renderCongestionList(); });
   socket.on('congestion:updated', () => { renderCongestionList(); });
   socket.on('congestion:cleared', () => { renderCongestionList(); });
+
+  socket.on('hazard:created', hazard => {
+    if (!hazard?.hazard_id) return;
+    upsertHazard(hazard);
+    renderHazards();
+    renderCongestionList();
+  });
+  socket.on('hazard:confirmed', hazard => {
+    if (!hazard?.hazard_id) return;
+    upsertHazard(hazard);
+    renderHazards();
+  });
+  socket.on('hazard:expired_or_cleared', hazard => {
+    if (!hazard?.hazard_id) return;
+    upsertHazard(hazard);
+    renderHazards();
+  });
 
   socket.on('occupancy', occupancyUpdate => {
     if (!occupancyUpdate?.vehicleId) return;
@@ -278,8 +317,12 @@ function renderRoutesAndSegments() {
       const seg = segMap.get(segmentId);
       const congestionStatus = congestionState(seg);
       const status = seg?.status || 'unknown';
+      const roadQuality = seg?.road_quality || seg?.roadQuality || 'unknown';
+      const roadQualityScore = seg?.road_quality_score ?? seg?.roadQualityScore ?? 0;
+      const roadQualitySampleCount = seg?.road_quality_sample_count ?? seg?.roadQualitySampleCount ?? seg?.sample_count ?? seg?.sampleCount ?? 0;
       let color = CONGESTION_STATE_COLORS[congestionStatus] || CONGESTION_STATE_COLORS.unknown;
       if (congestionStatus === 'active' && seg?.severity !== 'severe') color = '#f59e0b';
+      if (congestionStatus === 'unknown') color = ROAD_QUALITY_COLORS[roadQuality] || ROAD_QUALITY_COLORS.unknown;
 
       const idxA = closestCoordIndex(route.coordinates, [sA.lng, sA.lat]);
       const idxB = closestCoordIndex(route.coordinates, [sB.lng, sB.lat]);
@@ -290,7 +333,7 @@ function renderRoutesAndSegments() {
       const line = L.polyline(latLngs, { color, weight: 6, opacity: 0.88 });
       const speedText = seg?.avgSpeedKmh != null ? `${seg.avgSpeedKmh} km/h` : 'N/A';
       line.bindPopup(
-        `<strong>${segmentId}</strong><br>${sA.name} &rarr; ${sB.name}<br>State: <b>${congestionStatus}</b>${seg?.severity ? ` (${seg.severity})` : ''}<br>Avg speed: ${speedText} (baseline ${seg?.baselineSpeedKmh ?? route.normalSpeedKmh} km/h; normal ${route.normalSpeedKmh} km/h)<br>Vehicles: ${seg?.vehicleCount ?? 0}<br>Telemetry age: ${seg?.telemetryAgeSeconds == null ? 'unknown' : `${seg.telemetryAgeSeconds}s`}`,
+        `<strong>${segmentId}</strong><br>${sA.name} &rarr; ${sB.name}<br>State: <b>${congestionStatus}</b>${seg?.severity ? ` (${seg.severity})` : ''}<br>Avg speed: ${speedText} (baseline ${seg?.baselineSpeedKmh ?? route.normalSpeedKmh} km/h; normal ${route.normalSpeedKmh} km/h)<br>Vehicles: ${seg?.vehicleCount ?? 0}<br>Telemetry age: ${seg?.telemetryAgeSeconds == null ? 'unknown' : `${seg.telemetryAgeSeconds}s`}<br>Road quality: <b>${roadQuality}</b> · score ${roadQualityScore} · samples ${roadQualitySampleCount}<br>Road data age: ${seg?.road_quality_last_updated_at || seg?.roadQualityLastUpdatedAt ? formatAge(seg.road_quality_last_updated_at || seg.roadQualityLastUpdatedAt) : 'unknown'}`,
       );
       line.addTo(layers.segments);
     }
@@ -428,6 +471,50 @@ function renderFleet() {
       <td>${formatAge(v.lastSeen)}</td>
       <td>${v.source || ''}</td>`;
     body.appendChild(tr);
+  }
+}
+
+function upsertHazard(hazard) {
+  const idx = state.hazards.findIndex(h => h.hazard_id === hazard.hazard_id);
+  if (idx >= 0) state.hazards[idx] = hazard;
+  else state.hazards.push(hazard);
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[ch]));
+}
+
+function hazardTypeLabel(type) {
+  return String(type || 'hazard').replace(/_/g, ' ');
+}
+
+function renderHazards() {
+  layers.hazards.clearLayers();
+  for (const hazard of state.hazards) {
+    if (typeof hazard.lat !== 'number' || typeof hazard.lng !== 'number') continue;
+    const cleared = Boolean(hazard.cleared_at || hazard.clearedAt);
+    const type = hazard.type || 'accident';
+    const severity = hazard.severity || 'moderate';
+    const confirmationCount = hazard.confirmation_count ?? hazard.confirmationCount ?? 0;
+    const recordedAt = hazard.recorded_at || hazard.recordedAt;
+    const color = cleared ? '#94a3b8' : (HAZARD_COLORS[type] || '#ef4444');
+    const marker = L.circleMarker([hazard.lat, hazard.lng], {
+      radius: 9,
+      color,
+      weight: 3,
+      fillColor: color,
+      fillOpacity: cleared ? 0.25 : 0.75,
+    });
+    marker.bindPopup(
+      `<strong>${escapeHtml(hazardTypeLabel(type))}</strong><br>Severity: <b>${escapeHtml(severity)}</b><br>State: <b>${cleared ? 'cleared' : 'active'}</b><br>Confirmations: ${confirmationCount}<br>Route segment: ${escapeHtml(hazard.route_segment_id || hazard.routeSegmentId || 'unknown')}<br>Update age: ${formatAge(recordedAt)}${hazard.cleared_at || hazard.clearedAt ? `<br>Cleared ${formatAge(hazard.cleared_at || hazard.clearedAt)}` : ''}`,
+    );
+    marker.addTo(layers.hazards);
   }
 }
 
@@ -607,6 +694,7 @@ function renderKpis() {
 function renderAll() {
   renderRoutesAndSegments();
   renderCongestionList();
+  renderHazards();
   renderVehicles();
   renderFleet();
   renderAlerts();
@@ -618,8 +706,12 @@ function renderAll() {
 
 // --- Event Listeners ---
 setInterval(() => {
-  renderFleet();
-  if (state.mode === 'live') loadSmsLog();
+  if (state.mode === 'live') {
+    loadAllData();
+  } else {
+    renderFleet();
+    renderHazards();
+  }
 }, 5000);
 routeFilterEl.addEventListener('change', () => {
   state.selectedRoute = routeFilterEl.value;

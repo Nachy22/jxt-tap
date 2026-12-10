@@ -62,6 +62,58 @@ export type Occupancy = {
   updatedAt: string;
 };
 
+export type HazardType =
+  | 'accident'
+  | 'flooding'
+  | 'roadblock'
+  | 'broken_road'
+  | 'police_stop';
+
+export type Hazard = {
+  hazard_id: string;
+  event_id?: string;
+  type: HazardType;
+  route_id: string;
+  route_segment_id: string | null;
+  severity: 'moderate' | 'severe';
+  reporter_vehicle_id: string | null;
+  recorded_at: string;
+  received_at?: string;
+  expires_at: string;
+  cleared_at: string | null;
+  confirmation_count: number;
+  lat: number;
+  lng: number;
+};
+
+export type HazardReport = {
+  event_id: string;
+  type: HazardType;
+  route_id: string;
+  vehicle_id: string;
+  reporter_vehicle_id?: string;
+  route_segment_id?: string | null;
+  lat: number;
+  lng: number;
+  speed_kmh?: number | null;
+  recorded_at: string;
+  source?: 'device' | 'sim';
+};
+
+export type RoughnessSpike = {
+  event_id: string;
+  vehicle_id: string;
+  route_id: string;
+  route_segment_id?: string | null;
+  lat: number;
+  lng: number;
+  speed_kmh: number | null;
+  vertical_acceleration_mps2: number;
+  intensity?: number;
+  recorded_at: string;
+  source?: 'device' | 'sim';
+};
+
 export type Ping = {
   ping_id: string;
   vehicleId: string;
@@ -149,6 +201,75 @@ export const acknowledgeAlert = async (alertId: string): Promise<boolean> => {
     return response.ok;
   } catch (error) {
     console.error('Network error acknowledging alert:', error);
+    return false;
+  }
+};
+
+// --- Hazards + road roughness -----------------------------------------------
+
+export const sendHazardReport = async (report: HazardReport): Promise<boolean> => {
+  try {
+    const response = await apiFetch('/api/v1/hazards', {
+      method: 'POST',
+      body: JSON.stringify(report),
+    });
+    return response.ok;
+  } catch (error) {
+    console.error('Network error calling /api/v1/hazards:', error);
+    return false;
+  }
+};
+
+export const confirmHazard = async (
+  hazardId: string,
+  payload: { confirm_event_id: string; vehicle_id: string; recorded_at: string; event_id?: string },
+): Promise<boolean> => {
+  try {
+    const response = await apiFetch(`/api/v1/hazards/${encodeURIComponent(hazardId)}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return response.ok;
+  } catch (error) {
+    console.error('Network error confirming hazard:', error);
+    return false;
+  }
+};
+
+export const getCurrentRouteSegmentId = async (vehicleId: string): Promise<string | null> => {
+  try {
+    const response = await apiFetch(`/api/v1/vehicles/${encodeURIComponent(vehicleId)}/route-segment`);
+    if (!response.ok) return null;
+    const data = await response.json();
+    return data.route_segment_id || null;
+  } catch (error) {
+    console.error('Network error reading current route segment:', error);
+    return null;
+  }
+};
+
+export const getHazards = async (includeCleared = true): Promise<Hazard[]> => {
+  try {
+    const response = await apiFetch(`/api/v1/hazards?includeCleared=${includeCleared ? 'true' : 'false'}`);
+    if (!response.ok) return [];
+    const data = await response.json();
+    return (data.hazards || []) as Hazard[];
+  } catch (error) {
+    console.error('Network error reading hazards:', error);
+    return [];
+  }
+};
+
+export const sendRoughnessSpikes = async (events: RoughnessSpike[]): Promise<boolean> => {
+  if (events.length === 0) return true;
+  try {
+    const response = await apiFetch('/api/v1/telemetry/roughness', {
+      method: 'POST',
+      body: JSON.stringify({ events }),
+    });
+    return response.ok;
+  } catch (error) {
+    console.error('Network error calling /api/v1/telemetry/roughness:', error);
     return false;
   }
 };

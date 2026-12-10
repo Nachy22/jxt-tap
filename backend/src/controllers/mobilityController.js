@@ -2,6 +2,7 @@
 const pool = require('../db');
 const network = require('../services/network');
 const congestion = require('../services/congestion');
+const hazards = require('../services/hazards');
 const { toApiAlert } = require('../services/alerts');
 const occupancy = require('../services/occupancy');
 
@@ -26,8 +27,35 @@ const getRoutes = (req, res) => {
 };
 
 // GET /api/v1/segments/status — latest congestion status per segment
-const getSegmentsStatus = (req, res) => {
-  res.json(congestion.getStatus());
+const getSegmentsStatus = async (req, res) => {
+  try {
+    const current = congestion.getStatus();
+    let roadQuality = new Map();
+    try {
+      roadQuality = await hazards.getRoadQualityBySegment();
+    } catch (err) {
+      console.error('Failed to read road quality:', err.message);
+    }
+    const segments = current.segments.map(segment => {
+      const quality = roadQuality.get(segment.segmentId) || {
+        road_quality: 'unknown',
+        roadQuality: 'unknown',
+        road_quality_score: 0,
+        roadQualityScore: 0,
+        road_quality_sample_count: 0,
+        roadQualitySampleCount: 0,
+        sample_count: 0,
+        sampleCount: 0,
+        road_quality_last_updated_at: null,
+        roadQualityLastUpdatedAt: null,
+      };
+      return { ...segment, ...quality };
+    });
+    return res.json({ ...current, segments });
+  } catch (err) {
+    console.error('Failed to get segments status:', err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
 };
 
 // GET /api/v1/vehicles — latest position and full/seats status of each active bus

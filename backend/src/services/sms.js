@@ -328,8 +328,8 @@ async function applyReceipt({ providerMessageId, status, timestamp, error, recei
 
 // --- dispatch ----------------------------------------------------------------
 
-async function dispatchOne({ alertId, deviceId, toNumber, message, congestion = false }) {
-  if (congestion && alertId) {
+async function dispatchOne({ alertId, deviceId, toNumber, message, congestion = false, uniquePerEvent = false }) {
+  if ((congestion || uniquePerEvent) && alertId) {
     const duplicate = await pool.query(
       `SELECT 1 FROM sms_messages WHERE alert_id = $1 AND device_id = $2 LIMIT 1`,
       [alertId, deviceId],
@@ -397,6 +397,7 @@ async function sendSmsAlertToRoute(routeId, alert, options = {}) {
         toNumber: recipient.conductor_phone,
         message,
         congestion: alert.kind === 'congestion',
+        uniquePerEvent: options.uniquePerEvent === true,
       });
     } catch (error) {
       console.error('SMS dispatch failed:', error);
