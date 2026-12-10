@@ -8,6 +8,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { randomUUID } = require('crypto');
 
 const INCIDENT_SUBTYPES = ['accident', 'jam', 'roadblock', 'police_check'];
 const BUSES_PER_ROUTE = 5;
@@ -169,6 +170,7 @@ function stepFleet(fleet, intervalMs, elapsedMs = 0, simState = {}) {
     const { lat, lng } = interpolatePosition(route.coordinates, bus.progress);
 
     pings.push({
+      ping_id: randomUUID(),
       vehicleId: bus.vehicleId,
       routeId: route.routeId,
       lat,

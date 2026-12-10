@@ -11,6 +11,9 @@ function push(vehicleId) {
 }
 
 function updatePosition(ping) {
+  const current = positions.get(ping.vehicleId);
+  // Ignore stale or duplicate pings (offline syncs can arrive out of order).
+  if (current && Date.parse(current.lastSeen) > Date.parse(ping.timestamp)) return;
   positions.set(ping.vehicleId, {
     vehicleId: ping.vehicleId,
     routeId: ping.routeId,

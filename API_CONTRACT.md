@@ -18,7 +18,9 @@ If you need to change anything here, agree it with the other person first, then 
 | Coordinates | Decimal degrees (WGS84): `lat`, `lng` |
 | Speed | `speedKmh` (number, km/h) |
 | Data source | `"source": "device"` (real phone) or `"sim"` (simulator) |
-| Auth | None for the demo |
+| Auth | `Authorization: Bearer <device token>` on ping, event, transaction and ack endpoints. Ignored when `DEMO_MODE` is on (default on for local demos). |
+| Batch caps | 500 pings or 200 events per request |
+| Rate limits | 60 requests/min per device on telemetry, 120/min on transactions, 30/min on acks |
 
 ### ID formats
 
@@ -77,9 +79,12 @@ Both endpoints accept **batches**, so phones can send queued data after being of
     {
       "vehicleId": "BUS-07",
       "routeId": "R1",
+      "ping_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
       "lat": 9.0108,
       "lng": 38.7613,
       "speedKmh": 12.4,
+      "heading": 87.5,
+      "accuracy": 4.2,
       "timestamp": "2026-12-08T07:42:10Z",
       "source": "sim"
     }
@@ -87,8 +92,11 @@ Both endpoints accept **batches**, so phones can send queued data after being of
 }
 ```
 
-- Real phones: one ping every **30–60 seconds**, sent in batches.
+- Real phones: adaptive batching, faster while moving and slower when stopped,
+  sent in batches; offline pings are re-sent in chronological order after reconnect.
 - Simulator: may send more often (e.g. every 5 seconds) so the demo map moves smoothly.
+- `ping_id` is a client-generated UUID for each ping. Re-sending a batch after
+  reconnecting is safe: the backend ignores duplicate `ping_id`s.
 
 Response `202 Accepted`:
 ```json
@@ -222,7 +230,74 @@ These thresholds are a starting point and can be tuned after testing.
 
 ---
 
-## 6. Live updates (Socket.IO)
+## 6. Devices, auth and acknowledgements
+
+### 6.1 Register a device
+
+`POST /api/v1/devices/register`
+
+```json
+{ "driverId": 1, "vehicleId": "AA-1234", "conductorPhone": "+251911111111", "smsConsent": true }
+```
+
+`conductorPhone` is the conductor's mobile number for SMS alerts. It is stored
+only when `smsConsent` is `true`; registration fails if consent is given without
+a number. Conductor phone numbers are never returned in vehicle list or telemetry
+responses.
+
+Response `201 Created` (the token is shown once and stored hashed):
+
+```json
+{ "deviceId": "8c1e...", "driverId": 1, "vehicleId": "AA-1234", "token": "64-hex-chars", "createdAt": "..." }
+```
+
+`vehicleId` is the plate number and must belong to the driver. Send the token as
+`Authorization: Bearer <token>` on every write request.
+
+### 6.2 SMS dispatch log
+
+`GET /api/v1/sms/log?limit=50`
+
+```json
+{
+  "messages": [
+    { "id": 12, "alertId": "A-0012", "kind": "congestion", "routeId": "R1",
+      "status": "delivered", "createdAt": "...", "sentAt": "...", "deliveredAt": "...",
+      "recipientMasked": "+2519••••11", "error": null, "retryCount": 0 }
+  ]
+}
+```
+
+Messages are at most 160 characters. Status moves `queued` → `sent` →
+`delivered`, or `failed`. Conductor phone numbers are not exposed here; recipients
+are shown masked.
+
+### 6.3 Gateway delivery receipts
+
+`POST /api/v1/sms/webhook`
+
+```json
+{ "providerMessageId": "SM...", "status": "delivered", "timestamp": "2026-12-08T07:50:00Z" }
+```
+
+Matching messages are updated in place. `queued`, `sent`, `delivered`, `failed`
+are accepted. When `DEMO_MODE=false`, set `SMS_WEBHOOK_SECRET` and send it in
+the `x-webhook-secret` header.
+
+### 6.4 Acknowledge an alert (extra)
+
+`POST /api/v1/alerts/A-0012/ack` (device token required)
+
+```json
+{ "success": true, "alreadyAcknowledged": false, "alertId": "A-0012", "acknowledgedAt": "2026-12-08T07:50:00Z" }
+```
+
+Acknowledgements are stored with the device ID and timestamp, and are
+idempotent per device. Dashboards receive `alert:ack` over Socket.IO.
+
+---
+
+## 7. Live updates (Socket.IO)
 
 The backend pushes updates so the dashboard and driver app don't need to keep asking.
 
@@ -232,12 +307,13 @@ The backend pushes updates so the dashboard and driver app don't need to keep as
 | `segment:status` | Dashboard | One segment object (as in 5.2) |
 | `alert:new` | Dashboard | One alert object (as in 5.4) |
 | `alert:new` | Drivers on the same route only | One alert object (as in 5.4) |
+| `alert:ack` | Dashboard | `{ "alertId": "A-0012", "deviceId": 3, "timestamp": "..." }` |
 
 Drivers join a room named `route:<routeId>` (e.g. `route:R1`) when they start a shift, so they only receive alerts for their own route.
 
 ---
 
-## 7. Errors
+## 8. Errors
 
 ```json
 { "error": "routeId is required" }
@@ -246,11 +322,26 @@ Drivers join a room named `route:<routeId>` (e.g. `route:R1`) when they start a 
 | Code | Meaning |
 |---|---|
 | `400` | Missing or invalid field |
+| `401` | Missing or invalid device token (outside demo mode) |
+| `403` | Token is for a different driver or vehicle |
 | `404` | Unknown route, stop or vehicle |
+| `413` | Batch above the size cap |
+| `429` | Rate limit exceeded |
 | `500` | Server error |
 
 ---
 
-## 8. Working without the backend (for Hawi)
+## 9. Working without the backend (for Hawi)
 
 Until the backend is ready, the dashboard can load **sample JSON files** in `dashboard/mock/` that match sections 5.1–5.6 exactly. Switching to the real backend should then only mean changing the base URL.
+
+---
+
+## 10. Deployment notes
+
+- `DEMO_MODE` defaults to **on** when unset, so the simulator, dashboard and
+  local demos keep working without tokens. Set `DEMO_MODE=false` in production
+  to require device tokens on write endpoints.
+- The hosted backend runs on a free tier that sleeps when idle. The first request
+  after a pause can take 30-60 seconds (cold start). The app treats a slow first
+  response as normal and keeps queued pings/fares until a request succeeds.
