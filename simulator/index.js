@@ -184,6 +184,9 @@ function stepFleet(fleet, intervalMs, elapsedMs = 0, simState = {}) {
     if (stop && stop.stopId !== bus.lastStopId) {
       bus.lastStopId = stop.stopId;
 
+      const stopIdx = route.stops.findIndex(s => s.stopId === stop.stopId);
+      const alightStop = route.stops[Math.min(stopIdx + 1, route.stops.length - 1)];
+
       // Simulate 1-3 boardings at each stop
       const boardings = 1 + Math.floor(Math.random() * 3);
       for (let b = 0; b < boardings; b += 1) {
@@ -194,6 +197,8 @@ function stepFleet(fleet, intervalMs, elapsedMs = 0, simState = {}) {
           type: isCash ? 'cash_fare' : 'tap',
           subtype: null,
           stopId: stop.stopId,
+          alightStopId: alightStop?.stopId || null,
+          toStopId: alightStop?.stopId || null,
           lat,
           lng,
           timestamp: now,
@@ -324,12 +329,35 @@ async function main() {
     `Loaded ${routes.length} routes and ${fleet.length} simulated buses. Target: ${opts.baseUrl} (interval=${opts.intervalMs}ms, dryRun=${opts.dryRun})`,
   );
 
+  const base = opts.baseUrl.replace(/\/$/, '');
+  if (!opts.dryRun) {
+    await Promise.all(
+      fleet.map(bus => postJson(`${base}/api/v1/vehicles/${encodeURIComponent(bus.vehicleId)}/shift`, { active: true })),
+    );
+  }
+
   await runTick(opts, fleet, startTimeMs, simState);
-  if (opts.once) return;
+  if (opts.once) {
+    if (!opts.dryRun) {
+      await Promise.all(
+        fleet.map(bus => postJson(`${base}/api/v1/vehicles/${encodeURIComponent(bus.vehicleId)}/shift`, { active: false })),
+      );
+    }
+    return;
+  }
 
   setInterval(() => {
     runTick(opts, fleet, startTimeMs, simState);
   }, opts.intervalMs);
+
+  const stopShifts = () => {
+    if (opts.dryRun) return;
+    Promise.all(
+      fleet.map(bus => postJson(`${base}/api/v1/vehicles/${encodeURIComponent(bus.vehicleId)}/shift`, { active: false })),
+    ).finally(() => process.exit(0));
+  };
+  process.once('SIGINT', stopShifts);
+  process.once('SIGTERM', stopShifts);
 }
 
 if (require.main === module) {

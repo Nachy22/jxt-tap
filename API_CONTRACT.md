@@ -345,3 +345,179 @@ Until the backend is ready, the dashboard can load **sample JSON files** in `das
 - The hosted backend runs on a free tier that sleeps when idle. The first request
   after a pause can take 30-60 seconds (cold start). The app treats a slow first
   response as normal and keeps queued pings/fares until a request succeeds.
+
+---
+
+## 11. Occupancy estimation and conductor override
+
+Vehicles have `capacity` (default **12**) and `standing_allowance` (default **3**;
+`0` disables automatic `standing`, configurable per vehicle). Occupancy output:
+
+```json
+{
+  "vehicleId": "AA-1234",
+  "routeId": "R1",
+  "estimatedLoad": 14,
+  "estimated_load": 14,
+  "capacity": 12,
+  "standingAllowance": 3,
+  "standing_allowance": 3,
+  "state": "standing",
+  "confidence": 0.85,
+  "source": "estimate",
+  "updatedAt": "2026-12-08T07:45:00Z",
+  "updated_at": "2026-12-08T07:45:00Z"
+}
+```
+
+`state`: `empty`, `seats`, `standing`, `full`. `source`: `estimate`, `manual`.
+Auto state uses `estimated_load`, `capacity`, `standing_allowance`:
+
+- `empty`: load `0`
+- `seats`: `1 <= estimated_load < capacity`
+- `standing`: `capacity <= estimated_load < capacity + standing_allowance`
+- `full`: `estimated_load >= capacity + standing_allowance`
+
+For paid fares, `board_stop_id` (app `fromStopId` / `stopId`) and
+`alight_stop_id` (app `toStopId`, backend `alightStopId` / `alight_stop_id`)
+define which stop-to-stop leg carries a passenger. Cash fares are added by
+`POST /api/v1/occupancy/cash` or `cash_fare` events. `POST /api/v1/events`
+also accepts `alightStopId`. Boarding increases load; load drops after the
+vehicle passes `alight_stop_id`; terminus or trip-stop reset forces `empty`.
+
+### Endpoints
+
+- `GET /api/v1/vehicles/:id/occupancy`
+- `POST /api/v1/vehicles/:id/occupancy/override` `{ "state": "full" }`
+  (`empty`, `seats`, `standing`, `full`; conductor token required outside
+  `DEMO_MODE`). `source` becomes `manual`, confidence `1`.
+- `POST /api/v1/vehicles/:id/occupancy/reset`
+- `POST /api/v1/occupancy/cash`
+  `{ "vehicleId": "AA-1234", "routeId": 1, "fromStopId": 1, "toStopId": 2 }`
+- `GET /api/v1/vehicles` includes per-vehicle `occupancy`.
+- Socket.IO `occupancy` emits changed occupancy objects.
+
+Manual override replaces the automatic state until expiry. `OCCUPANCY_OVERRIDE_TTL_MS`
+defaults to **120000**; `0` disables time expiry. `OCCUPANCY_OVERRIDE_EXPIRE_ON_STOP`
+defaults to **true** and expires an override when the vehicle passes a stop.
+Expired overrides return to `source=estimate`.
+
+The app keeps offline occupancy actions (`override`, `reset`, `cash`) in
+SQLite, sends them in order after reconnect, and applies `empty` on trip stop.
+Local estimates shown before reconnect re-sync when server telemetry
+and queued occupancy actions arrive.
+
+### Reversible migration
+
+- Up: `node backend/src/db/migrate.js` applies `occupancy-migration.sql`.
+- Down: `node backend/src/db/migrate-occupancy-down.js`.
+
+---
+
+## 12. Congestion engine v2 + targeted conductor SMS
+
+### Segment output (extends 5.2)
+
+`GET /api/v1/segments/status` returns per segment `segmentId`, `routeId`,
+`avgSpeedKmh`, `normalSpeedKmh`, `baselineSpeedKmh`, `baselineSource`, `status`
+(backward-compatible `free|slow|congested|unknown`), `state`
+(`active|cleared|unknown`), `severity` (`moderate|severe|null`),
+`vehicleCount`, `speedRatio`, `estimatedDelayMin`, `nextStopEtaMin`,
+`lastTelemetryAt`, `telemetryAgeSeconds`, `activeSince`, `updatedAt`.
+
+**Baselines.** Historical `segment_baselines` are keyed by
+`(segment_id, hour_of_day, day_of_week)`, learned from recorded pings including
+late-synced batches over `CONGESTION_BASELINE_DAYS` (90); fallback is route
+`normalSpeedKmh`. Pings inside `CONGESTION_STOP_GEOFENCE_RADIUS_M` around stops
+are excluded; stopped dwell is not road slowdown. Live evaluation uses
+`recorded_at`, never `received_at`, and only pings in `CONGESTION_WINDOW_MINUTES`.
+Stale or late-synced offline pings do not trigger live alerts; segments without
+fresh telemetry are `unknown`. GPS is matched to verified route/stop segments
+loaded from `routes.geojson`; unmatched/off-route pings are ignored.
+
+**Condition.** Raise `moderate` when speed/baseline is below
+`CONGESTION_RAISE_MODERATE_RATIO` (0.55); raise `severe` below
+`CONGESTION_RAISE_SEVERE_RATIO` (0.35); clear at or above
+`CONGESTION_CLEAR_RATIO` (0.70); severe?moderate threshold is
+`CONGESTION_CLEAR_SEVERE_TO_MODERATE_RATIO`. Raise requires `>=
+CONGESTION_MIN_VEHICLES` (2 live vehicles) **or** `>=
+CONGESTION_SUSTAINED_SLOWDOWN_MS` (5 min) sustained slowdown. Separate
+raise/clear ratios provide hysteresis. `estimatedDelayMin` uses segment length
+and observed speed vs baseline; `nextStopEtaMin` uses current speed.
+
+### Socket.IO
+
+- `segment:status` � changed segment
+- `congestion:raised` � active raised
+- `congestion:updated` � severity/active details changed or escalated
+- `congestion:cleared` � active?cleared
+- history API `GET /api/v1/congestion/history?segmentId=R1-S01-S02&routeId=R1&limit=50`
+- `POST /api/v1/vehicles/:id/shift` `{ "active": true }` Start/Stop Trip shift lifecycle
+
+`segment_state_history` records `raised`, `escalated`, `cleared`, `unknown`
+as emitted, `from_state`, `to_state`, `severity`, `vehicle_count`, speeds,
+`duration_ms`, timestamp. Raw pings + segment history are pruned after
+`CONGESTION_HISTORY_DAYS` (90); `segment_baselines` are retained as rollups.
+
+### SMS targeting + templates (Ethio Telecom Direct / generic webhook)
+
+Congestion SMS replaces in-app FCM push. Recipients are active registered
+conductors with `sms_consent` on the route, **active shifts**, on-route,
+**ahead** vehicles only; vehicles already passed, opposite-direction, off-route,
+or `Stop Trip` vehicles receive nothing. Unknown latest stop/leg cannot confirm
+ahead. `CONGESTION_REQUIRE_ACTIVE_SHIFT=false` disables shift filtering.
+
+One SMS per congestion event per segment per vehicle. Shared per-bus daily total
+`SMS_DAILY_MAX_PER_DEVICE` (18 recommended); congestion `SMS_CONGESTION_DAILY_PER_BUS`
+default **5**; global `SMS_DAILY_MAX_TOTAL`, per-minute `SMS_DEVICE_RATE_PER_MINUTE`,
+`SMS_DAILY_SPEND_CAP`, `SMS_ESTIMATED_COST`, `SMS_MAX_RETRIES`, and `SMS_MODE=mock`
+or `DEMO_MODE`. `CONGESTION_ALERT_COOLDOWN_MS` limits alert cooldown. Clear SMS is only
+sent when `CONGESTION_CLEAR_SMS=true`, only to approaching vehicles that received
+the active alert and have not yet passed the segment. Dispatch log + receipts are in SMS
+sections 6.2�6.3; congestion `kind=congestion`; no Unicode/Amharic UCS-2.
+
+Template, max **160 GSM-7 ASCII**, truncated:
+```text
+JxtTap: Heavy traffic ahead (Bole-Megenagna), ~12m delay. Next stop ETA +8m.
+```
+Moderate uses `Moderate traffic`. Fields: affected stretch, `moderate|severe`,
+estimated delay, updated next-stop ETA. Clear template `JxtTap: Clear ahead (...).`
+Provider receipts `queued`, `sent`, `delivered`, `failed`. `SMS_GATEWAY_URL`
++ optional `SMS_GATEWAY_API_KEY`, `SMS_FROM_NUMBER`, `SMS_WEBHOOK_SECRET`;
+Ethio Telecom Direct requires deployment-specific base URL/credentials adapter
+configuration. Retry + rate limits use durable `sms_messages`, not FCM.
+
+`SMS_PROVIDER=ethio-telecom-direct` selects the Ethio Telecom Direct Bulk SMS
+adapter. It sends one JSON POST per recipient with recipient, message, and optional
+sender fields. `ETHIO_TELECOM_DIRECT_BASE_URL` (aliases `_URL`, `_ENDPOINT`) is
+required; `ETHIO_TELECOM_DIRECT_API_KEY` or `_TOKEN`, `_API_KEY_HEADER`
+(default `Authorization`), `_AUTH_SCHEME` (default `Bearer`),
+`_USERNAME` + `_PASSWORD`, `_SENDER` or `_SENDER_ID`, `_SENDER_FIELD`,
+`_RECIPIENT_FIELD`, `_MESSAGE_FIELD`, and `_URL`/`_BASE_URL`/`_ENDPOINT`
+are optional. Recipient/message/sender field names default to `to`, `message`,
+`sender`. Provider `providerMessageId`, `messageId`, `message_id`, `id`, `sid`,
+`reference`, `referenceId`, `reference_id`, `requestId`, `request_id`,
+`transactionId`, or `transaction_id` is stored when returned.
+Carrier-specific endpoint, sender registration, credentials, receipt status
+mapping, and any provider-required request aliases are deployment configuration;
+delivery receipts use the SMS webhook in section 6.3.
+
+### Scheduler + simulator
+
+In-process scheduler `CONGESTION_SCHEDULER=inline` (default); `external` uses
+`node backend/src/worker.js`; `off` disables. Worker separation is ready for a
+Render Background Worker; current recommendation is Render Starter in-process.
+Every `CONGESTION_RECOMPUTE_MS`; baseline rebuild `CONGESTION_BASELINE_REBUILD_MS`.
+
+Simulator marks shifts and emits stop dwells/slowdowns. Replay a recording
+(including stop dwells + slowdowns), strictly mock SMS, no live carrier:
+```bash
+node simulator/replay.js recorded-trip.json --speed 4 --url http://localhost:3000
+```
+Run replay against a backend started with `SMS_MODE=mock`; `SMS_GATEWAY_URL`
+must not be set to a live provider.
+
+### Reversible migration
+
+Up `node backend/src/db/migrate.js`; down `node backend/src/db/migrate-congestion-down.js`.
+SQL `congestion-migration.sql`, `congestion-migration-down.sql`.

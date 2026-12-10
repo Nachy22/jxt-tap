@@ -5,12 +5,24 @@
  * Switching from mock to live backend only requires changing the base URL.
  */
 
+const CONGESTION_STATE_COLORS = {
+  active: '#ef4444',
+  cleared: '#10b981',
+  unknown: '#94a3b8',
+};
+
 const STATUS_COLORS = {
   free: '#10b981',
   slow: '#f59e0b',
   congested: '#ef4444',
   unknown: '#94a3b8',
 };
+
+function congestionState(seg) {
+  if (seg?.state) return seg.state;
+  if (!seg || seg.status === 'unknown') return 'unknown';
+  return seg.status === 'free' ? 'cleared' : 'active';
+}
 
 const state = {
   mode: 'mock', // 'mock' | 'live'
@@ -156,7 +168,20 @@ function connectSocket() {
     if (idx >= 0) state.segments[idx] = segment;
     else state.segments.push(segment);
     renderRoutesAndSegments();
+    renderCongestionList();
     renderKpis();
+  });
+
+  socket.on('congestion:raised', () => { renderCongestionList(); });
+  socket.on('congestion:updated', () => { renderCongestionList(); });
+  socket.on('congestion:cleared', () => { renderCongestionList(); });
+
+  socket.on('occupancy', occupancyUpdate => {
+    if (!occupancyUpdate?.vehicleId) return;
+    const vehicle = state.vehicles.get(occupancyUpdate.vehicleId);
+    if (vehicle) vehicle.occupancy = occupancyUpdate;
+    renderVehicles();
+    renderFleet();
   });
 
   socket.on('sms:log', () => {
@@ -251,8 +276,10 @@ function renderRoutesAndSegments() {
       const sB = route.stops[i + 1];
       const segmentId = `${route.routeId}-S${String(sA.order).padStart(2, '0')}-S${String(sB.order).padStart(2, '0')}`;
       const seg = segMap.get(segmentId);
+      const congestionStatus = congestionState(seg);
       const status = seg?.status || 'unknown';
-      const color = STATUS_COLORS[status] || STATUS_COLORS.unknown;
+      let color = CONGESTION_STATE_COLORS[congestionStatus] || CONGESTION_STATE_COLORS.unknown;
+      if (congestionStatus === 'active' && seg?.severity !== 'severe') color = '#f59e0b';
 
       const idxA = closestCoordIndex(route.coordinates, [sA.lng, sA.lat]);
       const idxB = closestCoordIndex(route.coordinates, [sB.lng, sB.lat]);
@@ -263,7 +290,7 @@ function renderRoutesAndSegments() {
       const line = L.polyline(latLngs, { color, weight: 6, opacity: 0.88 });
       const speedText = seg?.avgSpeedKmh != null ? `${seg.avgSpeedKmh} km/h` : 'N/A';
       line.bindPopup(
-        `<strong>${segmentId}</strong><br>${sA.name} &rarr; ${sB.name}<br>Status: <b>${status}</b><br>Avg speed: ${speedText} (normal ${route.normalSpeedKmh} km/h)<br>Vehicles: ${seg?.vehicleCount ?? 0}`,
+        `<strong>${segmentId}</strong><br>${sA.name} &rarr; ${sB.name}<br>State: <b>${congestionStatus}</b>${seg?.severity ? ` (${seg.severity})` : ''}<br>Avg speed: ${speedText} (baseline ${seg?.baselineSpeedKmh ?? route.normalSpeedKmh} km/h; normal ${route.normalSpeedKmh} km/h)<br>Vehicles: ${seg?.vehicleCount ?? 0}<br>Telemetry age: ${seg?.telemetryAgeSeconds == null ? 'unknown' : `${seg.telemetryAgeSeconds}s`}`,
       );
       line.addTo(layers.segments);
     }
@@ -297,12 +324,82 @@ function formatAge(timestamp) {
   return `${hrs}h ago`;
 }
 
+function occupancyLabel(v) {
+  const occupancy = v.occupancy;
+  if (!occupancy) return 'unknown';
+  if (occupancy.state === 'seats') return 'seats';
+  return occupancy.state || 'unknown';
+}
+
 function vehiclePresence(v) {
   const t = v.lastSeen ? new Date(v.lastSeen).getTime() : 0;
   const ageMs = Date.now() - t;
   if (!t || ageMs > 90_000) return 'offline';
   if (v.speedKmh === 0 || v.speedKmh === null) return 'stopped';
   return v.status || 'moving';
+}
+
+function renderCongestionList() {
+  const body = document.getElementById('congestionBody');
+  if (!body) return;
+  body.innerHTML = '';
+
+  const filtered = state.segments.filter(
+    s => state.selectedRoute === 'ALL' || s.routeId === state.selectedRoute,
+  );
+  if (filtered.length === 0) {
+    body.innerHTML = '<tr><td colspan="6" class="muted">No segments.</td></tr>';
+    return;
+  }
+
+  for (const seg of filtered) {
+    const tr = document.createElement('tr');
+    const congestionStatus = congestionState(seg);
+    const speed = seg.avgSpeedKmh == null ? '—' : `${seg.avgSpeedKmh} km/h`;
+    tr.innerHTML = `
+      <td><button type="button" class="link-button segment-history" data-segment="${seg.segmentId}">${seg.segmentId}</button></td>
+      <td>${congestionStatus}</td>
+      <td>${seg.severity || '—'}</td>
+      <td>${speed}</td>
+      <td>${seg.vehicleCount ?? 0}</td>
+      <td>${seg.telemetryAgeSeconds == null ? formatAge(seg.lastTelemetryAt) : `${seg.telemetryAgeSeconds}s`}</td>`;
+    body.appendChild(tr);
+  }
+
+  for (const button of body.querySelectorAll('.segment-history')) {
+    button.addEventListener('click', () => loadSegmentHistory(button.dataset.segment));
+  }
+}
+
+async function loadSegmentHistory(segmentId) {
+  if (!segmentId) return;
+  const list = document.getElementById('segmentHistory');
+  const title = document.getElementById('segmentHistoryTitle');
+  if (!list) return;
+  if (title) title.textContent = segmentId;
+
+  if (state.mode !== 'live') {
+    list.innerHTML = '<li class="muted">State history needs Live Backend.</li>';
+    return;
+  }
+
+  try {
+    const base = state.baseUrl.replace(/\/$/, '');
+    const res = await fetchJson(`${base}/api/v1/congestion/history?segmentId=${encodeURIComponent(segmentId)}&limit=50`);
+    const items = res.history || res.events || [];
+    list.innerHTML = '';
+    if (items.length === 0) list.innerHTML = '<li class="muted">No recorded state changes.</li>';
+    for (const item of items) {
+      const li = document.createElement('li');
+      const when = item.createdAt || item.timestamp || item.created_at;
+      const vehicleCount = item.vehicleCount ?? item.vehicle_count ?? 0;
+      const durationMs = item.durationMs ?? item.duration_ms;
+      li.innerHTML = `<div class="alert-meta"><span>${item.eventType || item.event_type || item.type || 'change'}</span><span>${formatAge(when)}</span></div><div class="alert-body">${item.severity || ''} ${item.fromState || item.from_state || ''}${item.toState || item.to_state ? ` → ${item.toState || item.to_state}` : ''} · ${vehicleCount} vehicles${durationMs != null ? ` · ${Math.round(durationMs / 60000)}m` : ''}</div>`;
+      list.appendChild(li);
+    }
+  } catch (err) {
+    list.innerHTML = `<li class="muted">${err.message}</li>`;
+  }
 }
 
 function renderFleet() {
@@ -315,7 +412,7 @@ function renderFleet() {
   );
 
   if (filtered.length === 0) {
-    body.innerHTML = '<tr><td colspan="6" class="muted">No vehicles for this selection.</td></tr>';
+    body.innerHTML = '<tr><td colspan="7" class="muted">No vehicles for this selection.</td></tr>';
     return;
   }
 
@@ -327,6 +424,7 @@ function renderFleet() {
       <td>${v.routeId || ''}</td>
       <td>${presence}</td>
       <td>${v.speedKmh == null ? '—' : `${v.speedKmh} km/h`}</td>
+      <td>${occupancyLabel(v)}${v.occupancy ? ` (${v.occupancy.estimatedLoad}/${(v.occupancy.capacity || 12) + (v.occupancy.standingAllowance ?? 3)} · ${formatAge(v.occupancy.updatedAt || v.occupancy.updated_at)})` : ''}</td>
       <td>${formatAge(v.lastSeen)}</td>
       <td>${v.source || ''}</td>`;
     body.appendChild(tr);
@@ -346,7 +444,7 @@ function renderVehicles() {
       fillOpacity: 0.95,
     });
     marker.bindPopup(
-      `<strong>${v.vehicleId}</strong> (${v.routeId})<br>Status: <b>${v.status}</b><br>Speed: ${v.speedKmh} km/h<br>Source: ${v.source}<br>Last seen: ${formatAge(v.lastSeen)}`,
+      `<strong>${v.vehicleId}</strong> (${v.routeId})<br>Status: <b>${v.status}</b><br>Occupancy: <b>${occupancyLabel(v)}</b>${v.occupancy ? ` ${v.occupancy.estimatedLoad}/${(v.occupancy.capacity || 12) + (v.occupancy.standingAllowance ?? 3)} · ${formatAge(v.occupancy.updatedAt || v.occupancy.updated_at)}` : ''}<br>Speed: ${v.speedKmh} km/h<br>Source: ${v.source}<br>Last seen: ${formatAge(v.lastSeen)}`,
     );
     marker.addTo(layers.vehicles);
   }
@@ -508,6 +606,7 @@ function renderKpis() {
 
 function renderAll() {
   renderRoutesAndSegments();
+  renderCongestionList();
   renderVehicles();
   renderFleet();
   renderAlerts();
