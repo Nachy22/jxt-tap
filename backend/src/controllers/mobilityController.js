@@ -6,7 +6,6 @@ const { toApiAlert } = require('../services/alerts');
 
 // Hours in peak-hours stats are shown in the pilot city's local time
 const LOCAL_TIMEZONE = process.env.LOCAL_TIMEZONE || 'Africa/Addis_Ababa';
-const VEHICLE_ACTIVE_MINUTES = 15;
 
 const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
@@ -36,11 +35,10 @@ const getVehicles = async (req, res) => {
     const positions = await pool.query(
       `SELECT DISTINCT ON (vehicle_id)
               vehicle_id, route_id, speed_kmh, recorded_at, source,
-              ST_Y(geom::geometry) AS lat, ST_X(geom::geometry) AS lng
+               ST_Y(geom::geometry) AS lat, ST_X(geom::geometry) AS lng
        FROM location_pings
-       WHERE recorded_at > NOW() - make_interval(mins => $1)
        ORDER BY vehicle_id, recorded_at DESC, id DESC`,
-      [VEHICLE_ACTIVE_MINUTES],
+      [],
     );
 
     const statuses = await pool.query(

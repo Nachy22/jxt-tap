@@ -146,6 +146,7 @@ function connectSocket() {
     if (!vehicle?.vehicleId) return;
     state.vehicles.set(vehicle.vehicleId, vehicle);
     renderVehicles();
+    renderFleet();
     renderKpis();
   });
 
@@ -156,6 +157,10 @@ function connectSocket() {
     else state.segments.push(segment);
     renderRoutesAndSegments();
     renderKpis();
+  });
+
+  socket.on('sms:log', () => {
+    loadSmsLog();
   });
 
   socket.on('alert:new', alert => {
@@ -278,6 +283,56 @@ function renderRoutesAndSegments() {
   }
 }
 
+// --- Formatting helpers ---
+function formatAge(timestamp) {
+  if (!timestamp) return 'never';
+  const t = new Date(timestamp).getTime();
+  if (Number.isNaN(t)) return 'unknown';
+  const secs = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (secs < 5) return 'just now';
+  if (secs < 60) return `${secs}s ago`;
+  const mins = Math.round(secs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  return `${hrs}h ago`;
+}
+
+function vehiclePresence(v) {
+  const t = v.lastSeen ? new Date(v.lastSeen).getTime() : 0;
+  const ageMs = Date.now() - t;
+  if (!t || ageMs > 90_000) return 'offline';
+  if (v.speedKmh === 0 || v.speedKmh === null) return 'stopped';
+  return v.status || 'moving';
+}
+
+function renderFleet() {
+  const body = document.getElementById('vehicleFleetBody');
+  if (!body) return;
+  body.innerHTML = '';
+
+  const filtered = Array.from(state.vehicles.values()).filter(
+    v => state.selectedRoute === 'ALL' || v.routeId === state.selectedRoute,
+  );
+
+  if (filtered.length === 0) {
+    body.innerHTML = '<tr><td colspan="6" class="muted">No vehicles for this selection.</td></tr>';
+    return;
+  }
+
+  for (const v of filtered) {
+    const presence = vehiclePresence(v);
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><strong>${v.vehicleId}</strong></td>
+      <td>${v.routeId || ''}</td>
+      <td>${presence}</td>
+      <td>${v.speedKmh == null ? '—' : `${v.speedKmh} km/h`}</td>
+      <td>${formatAge(v.lastSeen)}</td>
+      <td>${v.source || ''}</td>`;
+    body.appendChild(tr);
+  }
+}
+
 function renderVehicles() {
   layers.vehicles.clearLayers();
   for (const v of state.vehicles.values()) {
@@ -291,9 +346,54 @@ function renderVehicles() {
       fillOpacity: 0.95,
     });
     marker.bindPopup(
-      `<strong>${v.vehicleId}</strong> (${v.routeId})<br>Status: <b>${v.status}</b><br>Speed: ${v.speedKmh} km/h<br>Source: ${v.source}<br>Last seen: ${v.lastSeen}`,
+      `<strong>${v.vehicleId}</strong> (${v.routeId})<br>Status: <b>${v.status}</b><br>Speed: ${v.speedKmh} km/h<br>Source: ${v.source}<br>Last seen: ${formatAge(v.lastSeen)}`,
     );
     marker.addTo(layers.vehicles);
+  }
+  renderFleet();
+}
+
+// --- SMS dispatch log -------------------------------------------------------
+
+function renderSmsLog(messages) {
+  const body = document.getElementById('smsLogBody');
+  const updatedEl = document.getElementById('smsLogUpdated');
+  if (!body) return;
+
+  body.innerHTML = '';
+  if (updatedEl) updatedEl.textContent = `${messages.length} shown`;
+
+  if (messages.length === 0) {
+    body.innerHTML = '<tr><td colspan="5" class="muted">No SMS sent.</td></tr>';
+    return;
+  }
+
+  for (const m of messages) {
+    const tr = document.createElement('tr');
+    const when = m.createdAt
+      ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : '';
+    tr.innerHTML = `
+      <td>${when}</td>
+      <td>${m.alertId || ''}${m.kind ? ` ${m.kind}` : ''}</td>
+      <td>${m.routeId || ''}</td>
+      <td>${m.status}${m.error ? ` — ${m.error}` : ''}</td>
+      <td>${m.recipientMasked || ''}</td>`;
+    body.appendChild(tr);
+  }
+}
+
+async function loadSmsLog() {
+  if (state.mode !== 'live') {
+    renderSmsLog([]);
+    return;
+  }
+  try {
+    const base = state.baseUrl.replace(/\/$/, '');
+    const res = await fetchJson(`${base}/api/v1/sms/log?limit=50`);
+    renderSmsLog(res.messages || []);
+  } catch (err) {
+    console.error('Failed to load SMS log:', err);
   }
 }
 
@@ -409,13 +509,19 @@ function renderKpis() {
 function renderAll() {
   renderRoutesAndSegments();
   renderVehicles();
+  renderFleet();
   renderAlerts();
   renderBusyStops();
   renderPeakHours();
   renderKpis();
+  loadSmsLog();
 }
 
 // --- Event Listeners ---
+setInterval(() => {
+  renderFleet();
+  if (state.mode === 'live') loadSmsLog();
+}, 5000);
 routeFilterEl.addEventListener('change', () => {
   state.selectedRoute = routeFilterEl.value;
   if (state.mode === 'live') {

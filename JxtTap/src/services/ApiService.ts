@@ -1,4 +1,5 @@
-const BASE_URL = 'https://jxt-tap.onrender.com';
+import { BASE_URL } from '../config';
+import { getDeviceToken } from './DeviceToken';
 
 export type TransactionResult =
   | {
@@ -34,6 +35,7 @@ export type DriverInfo = {
   name: string;
   routeId: number;
   routeName: string;
+  vehicleId: string | null;
   currentLeg: string | null;
   fromStopId: number | null;
   toStopId: number | null;
@@ -46,15 +48,106 @@ export type RouteLeg = {
   fare: string;
 };
 
-// Sends a scanned card to the backend to process the fare payment
+export type Ping = {
+  ping_id: string;
+  vehicleId: string;
+  routeId: string;
+  lat: number;
+  lng: number;
+  speedKmh: number | null;
+  heading: number | null;
+  accuracy: number | null;
+  timestamp: string;
+  source?: 'device' | 'sim';
+};
+
+export type DeviceRegistration = {
+  deviceId: string;
+  driverId: number;
+  vehicleId: string;
+  token: string;
+};
+
+const authHeaders = async (): Promise<Record<string, string>> => {
+  const token = await getDeviceToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
+
+const apiFetch = async (path: string, init: RequestInit = {}) => {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(await authHeaders()),
+    ...((init.headers as Record<string, string>) || {}),
+  };
+  return fetch(`${BASE_URL}${path}`, { ...init, headers });
+};
+
+// --- Devices ---------------------------------------------------------------
+
+export const registerDevice = async (
+  driverId: number,
+  vehicleId: string,
+  conductorPhone?: string | null,
+  smsConsent = false,
+): Promise<DeviceRegistration | null> => {
+  try {
+    const response = await fetch(`${BASE_URL}/api/v1/devices/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        driverId,
+        vehicleId,
+        conductorPhone: conductorPhone || null,
+        smsConsent,
+      }),
+    });
+    if (!response.ok) return null;
+    return (await response.json()) as DeviceRegistration;
+  } catch (error) {
+    console.error('Network error calling /api/v1/devices/register:', error);
+    return null;
+  }
+};
+
+// --- Telemetry -------------------------------------------------------------
+
+export const sendPings = async (pings: Ping[]): Promise<boolean> => {
+  try {
+    const response = await apiFetch('/api/v1/pings', {
+      method: 'POST',
+      body: JSON.stringify({ pings }),
+    });
+    return response.ok;
+  } catch (error) {
+    console.error('Network error calling /api/v1/pings:', error);
+    return false;
+  }
+};
+
+// --- Alerts ----------------------------------------------------------------
+
+export const acknowledgeAlert = async (alertId: string): Promise<boolean> => {
+  try {
+    const response = await apiFetch(
+      `/api/v1/alerts/${encodeURIComponent(alertId)}/ack`,
+      { method: 'POST' },
+    );
+    return response.ok;
+  } catch (error) {
+    console.error('Network error acknowledging alert:', error);
+    return false;
+  }
+};
+
+// --- Fares -----------------------------------------------------------------
+
 export const processTransaction = async (
   cardUid: string,
   driverId: number,
 ): Promise<TransactionResult | null> => {
   try {
-    const response = await fetch(`${BASE_URL}/transactions`, {
+    const response = await apiFetch('/transactions', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ cardUid, driverId }),
     });
 
@@ -72,12 +165,11 @@ export const processTransaction = async (
   }
 };
 
-// Gets today's total collected and trip count for a driver
 export const getDriverSummary = async (
   driverId: number,
 ): Promise<DriverSummary | null> => {
   try {
-    const response = await fetch(`${BASE_URL}/driver/${driverId}/summary`);
+    const response = await apiFetch(`/driver/${driverId}/summary`);
     if (!response.ok) return null;
     return await response.json();
   } catch (error) {
@@ -86,14 +178,11 @@ export const getDriverSummary = async (
   }
 };
 
-// Gets today's list of successful fares for a driver
 export const getDriverTransactions = async (
   driverId: number,
 ): Promise<FareTransaction[] | null> => {
   try {
-    const response = await fetch(
-      `${BASE_URL}/driver/${driverId}/transactions`,
-    );
+    const response = await apiFetch(`/driver/${driverId}/transactions`);
     if (!response.ok) return null;
     return await response.json();
   } catch (error) {
@@ -102,12 +191,11 @@ export const getDriverTransactions = async (
   }
 };
 
-// Gets the driver's info, including their current route and leg
 export const getDriverInfo = async (
   driverId: number,
 ): Promise<DriverInfo | null> => {
   try {
-    const response = await fetch(`${BASE_URL}/driver/${driverId}`);
+    const response = await apiFetch(`/driver/${driverId}`);
     if (!response.ok) return null;
     return await response.json();
   } catch (error) {
@@ -116,12 +204,11 @@ export const getDriverInfo = async (
   }
 };
 
-// Gets all available stop-to-stop legs (with fares) for a route
 export const getRouteLegs = async (
   routeId: number,
 ): Promise<RouteLeg[] | null> => {
   try {
-    const response = await fetch(`${BASE_URL}/routes/${routeId}/legs`);
+    const response = await apiFetch(`/routes/${routeId}/legs`);
     if (!response.ok) return null;
     return await response.json();
   } catch (error) {
@@ -130,21 +217,16 @@ export const getRouteLegs = async (
   }
 };
 
-// Updates which leg the driver is currently serving
 export const setCurrentLeg = async (
   driverId: number,
   fromStopId: number,
   toStopId: number,
 ): Promise<boolean> => {
   try {
-    const response = await fetch(
-      `${BASE_URL}/driver/${driverId}/current-leg`,
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fromStopId, toStopId }),
-      },
-    );
+    const response = await apiFetch(`/driver/${driverId}/current-leg`, {
+      method: 'PATCH',
+      body: JSON.stringify({ fromStopId, toStopId }),
+    });
     return response.ok;
   } catch (error) {
     console.error('Network error calling /driver/current-leg:', error);

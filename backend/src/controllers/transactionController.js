@@ -7,6 +7,10 @@ const processTransaction = async (req, res) => {
     return res.status(400).json({ error: 'cardUid and driverId are required' });
   }
 
+  if (req.device && Number(req.device.driver_id) !== Number(driverId)) {
+    return res.status(403).json({ error: 'Device is not registered for this driver' });
+  }
+
   const client = await pool.connect();
 
   try {

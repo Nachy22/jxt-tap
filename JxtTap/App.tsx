@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { initNfc } from './src/services/NfcService';
+import { resumeTrackingIfActive } from './src/services/TrackingService';
 
 import SplashScreen from './src/screens/SplashScreen';
 import HomeScreen from './src/screens/HomeScreen';
@@ -15,6 +16,7 @@ const Stack = createNativeStackNavigator();
 export default function App() {
   useEffect(() => {
     initNfc();
+    resumeTrackingIfActive();
   }, []);
 
   return (

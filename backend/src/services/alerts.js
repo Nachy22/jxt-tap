@@ -2,6 +2,7 @@
 // Saves each alert, then pushes it to dashboards and to drivers on the same route.
 const pool = require('../db');
 const realtime = require('../realtime');
+const { sendSmsAlertToRoute } = require('./sms');
 
 const formatAlertId = id => `A-${String(id).padStart(4, '0')}`;
 
@@ -34,6 +35,14 @@ async function createAlert({ kind, subtype = null, routeId, segmentId = null, la
   const alert = toApiAlert(result.rows[0]);
   realtime.toDashboards('alert:new', alert);
   realtime.toRouteDrivers(routeId, 'alert:new', alert);
+
+  // SMS downlink: conductors on this route with consent get a 160-char warning,
+  // which works over basic cellular coverage with no mobile data.
+  const smsPayload = { ...alert, id: result.rows[0].id };
+  sendSmsAlertToRoute(routeId, smsPayload).catch(err =>
+    console.error('SMS dispatch failed:', err),
+  );
+
   return alert;
 }
 

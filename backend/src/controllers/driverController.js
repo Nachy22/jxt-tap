@@ -82,11 +82,15 @@ const getDriver = async (req, res) => {
          d.current_to_stop_id,
          f.name AS from_stop_name,
          s.name AS to_stop_name,
-         r.name AS route_name
+         r.name AS route_name,
+         v.plate_number AS vehicle_id
        FROM drivers d
        LEFT JOIN stops f ON f.id = d.current_from_stop_id
        LEFT JOIN stops s ON s.id = d.current_to_stop_id
        LEFT JOIN routes r ON r.id = d.current_route_id
+       LEFT JOIN LATERAL (
+         SELECT plate_number FROM vehicles WHERE driver_id = d.id ORDER BY id LIMIT 1
+       ) v ON true
        WHERE d.id = $1`,
       [id],
     );
@@ -102,6 +106,7 @@ const getDriver = async (req, res) => {
       name: row.name,
       routeId: row.current_route_id,
       routeName: row.route_name,
+      vehicleId: row.vehicle_id,
       currentLeg: row.from_stop_name
         ? `${row.from_stop_name} → ${row.to_stop_name}`
         : null,
