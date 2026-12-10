@@ -10,6 +10,7 @@ const routeRoutes = require('./src/routes/routeRoutes');
 const telemetryRoutes = require('./src/routes/telemetryRoutes');
 const deviceRoutes = require('./src/routes/deviceRoutes');
 const smsRoutes = require('./src/routes/smsRoutes');
+const occupancyRoutes = require('./src/routes/occupancyRoutes');
 const realtime = require('./src/realtime');
 const network = require('./src/services/network');
 const congestion = require('./src/services/congestion');
@@ -33,6 +34,7 @@ app.use('/routes', routeRoutes);
 app.use('/api/v1', telemetryRoutes);
 app.use('/api/v1', deviceRoutes);
 app.use('/api/v1', smsRoutes);
+app.use('/api/v1', occupancyRoutes);
 
 // JxtTap 2.0: load routes.geojson and start live updates (Socket.IO)
 network.load();

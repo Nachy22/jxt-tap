@@ -345,3 +345,69 @@ Until the backend is ready, the dashboard can load **sample JSON files** in `das
 - The hosted backend runs on a free tier that sleeps when idle. The first request
   after a pause can take 30-60 seconds (cold start). The app treats a slow first
   response as normal and keeps queued pings/fares until a request succeeds.
+
+---
+
+## 11. Occupancy estimation and conductor override
+
+Vehicles have `capacity` (default **12**) and `standing_allowance` (default **3**;
+`0` disables automatic `standing`, configurable per vehicle). Occupancy output:
+
+```json
+{
+  "vehicleId": "AA-1234",
+  "routeId": "R1",
+  "estimatedLoad": 14,
+  "estimated_load": 14,
+  "capacity": 12,
+  "standingAllowance": 3,
+  "standing_allowance": 3,
+  "state": "standing",
+  "confidence": 0.85,
+  "source": "estimate",
+  "updatedAt": "2026-12-08T07:45:00Z",
+  "updated_at": "2026-12-08T07:45:00Z"
+}
+```
+
+`state`: `empty`, `seats`, `standing`, `full`. `source`: `estimate`, `manual`.
+Auto state uses `estimated_load`, `capacity`, `standing_allowance`:
+
+- `empty`: load `0`
+- `seats`: `1 <= estimated_load < capacity`
+- `standing`: `capacity <= estimated_load < capacity + standing_allowance`
+- `full`: `estimated_load >= capacity + standing_allowance`
+
+For paid fares, `board_stop_id` (app `fromStopId` / `stopId`) and
+`alight_stop_id` (app `toStopId`, backend `alightStopId` / `alight_stop_id`)
+define which stop-to-stop leg carries a passenger. Cash fares are added by
+`POST /api/v1/occupancy/cash` or `cash_fare` events. `POST /api/v1/events`
+also accepts `alightStopId`. Boarding increases load; load drops after the
+vehicle passes `alight_stop_id`; terminus or trip-stop reset forces `empty`.
+
+### Endpoints
+
+- `GET /api/v1/vehicles/:id/occupancy`
+- `POST /api/v1/vehicles/:id/occupancy/override` `{ "state": "full" }`
+  (`empty`, `seats`, `standing`, `full`; conductor token required outside
+  `DEMO_MODE`). `source` becomes `manual`, confidence `1`.
+- `POST /api/v1/vehicles/:id/occupancy/reset`
+- `POST /api/v1/occupancy/cash`
+  `{ "vehicleId": "AA-1234", "routeId": 1, "fromStopId": 1, "toStopId": 2 }`
+- `GET /api/v1/vehicles` includes per-vehicle `occupancy`.
+- Socket.IO `occupancy` emits changed occupancy objects.
+
+Manual override replaces the automatic state until expiry. `OCCUPANCY_OVERRIDE_TTL_MS`
+defaults to **120000**; `0` disables time expiry. `OCCUPANCY_OVERRIDE_EXPIRE_ON_STOP`
+defaults to **true** and expires an override when the vehicle passes a stop.
+Expired overrides return to `source=estimate`.
+
+The app keeps offline occupancy actions (`override`, `reset`, `cash`) in
+SQLite, sends them in order after reconnect, and applies `empty` on trip stop.
+Local estimates shown before reconnect re-sync when server telemetry
+and queued occupancy actions arrive.
+
+### Reversible migration
+
+- Up: `node backend/src/db/migrate.js` applies `occupancy-migration.sql`.
+- Down: `node backend/src/db/migrate-occupancy-down.js`.
