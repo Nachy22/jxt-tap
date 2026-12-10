@@ -21,9 +21,16 @@ import {
   getRouteLegs,
   setCurrentLeg,
   RouteLeg,
+  getVehicleOccupancy,
+  Occupancy,
+  OccupancyState,
 } from '../services/ApiService';
 import { getSetting, queueTransaction, setSetting } from '../services/OfflineDb';
 import { syncQueuedTransactions } from '../services/OfflineSync';
+import {
+  requestCashFareOccupancy,
+  requestOccupancyOverride,
+} from '../services/OccupancyService';
 import {
   startTrip,
   stopTrip,
@@ -48,6 +55,8 @@ const HomeScreen = ({ navigation }: any) => {
   const [currentLeg, setCurrentLegLabel] = useState('Not set');
   const [routeId, setRouteId] = useState<number | null>(null);
   const [vehicleId, setVehicleId] = useState<string | null>(null);
+  const [currentFromStopId, setCurrentFromStopId] = useState<number | null>(null);
+  const [currentToStopId, setCurrentToStopId] = useState<number | null>(null);
   const [legs, setLegs] = useState<RouteLeg[]>([]);
   const [pickerVisible, setPickerVisible] = useState(false);
   const [tracking, setTracking] = useState<TrackingState>({
@@ -60,6 +69,7 @@ const HomeScreen = ({ navigation }: any) => {
   });
   const [conductorPhone, setConductorPhone] = useState('');
   const [smsConsent, setSmsConsent] = useState(false);
+  const [occupancy, setOccupancy] = useState<Occupancy | null>(null);
 
   const loadSummary = async () => {
     const summary = await getDriverSummary(driver.id);
@@ -75,10 +85,25 @@ const HomeScreen = ({ navigation }: any) => {
       setCurrentLegLabel(info.currentLeg ?? 'Not set');
       setRouteId(info.routeId);
       setVehicleId(info.vehicleId ?? null);
+      setCurrentFromStopId(info.fromStopId);
+      setCurrentToStopId(info.toStopId);
     }
   };
 
+  const loadOccupancy = async () => {
+    if (!vehicleId) return;
+    const next = await getVehicleOccupancy(vehicleId);
+    if (next) setOccupancy(next);
+  };
+
   useEffect(() => subscribeTracking(setTracking), []);
+
+  useEffect(() => {
+    loadOccupancy();
+    const timer = setInterval(loadOccupancy, 5000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vehicleId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -160,10 +185,32 @@ const HomeScreen = ({ navigation }: any) => {
     );
     if (success) {
       setCurrentLegLabel(leg.label);
+      setCurrentFromStopId(leg.fromStopId);
+      setCurrentToStopId(leg.toStopId);
     } else {
       Alert.alert('Could not update', 'Try again in a moment');
     }
     setPickerVisible(false);
+  };
+
+  const handleOccupancyOverride = async (state: OccupancyState) => {
+    if (!vehicleId) return;
+    await requestOccupancyOverride(vehicleId, state);
+    await loadOccupancy();
+  };
+
+  const handleCashFare = async () => {
+    if (!vehicleId || !routeId || !currentFromStopId || !currentToStopId) {
+      Alert.alert('Route stage not ready', 'Choose your current stage first.');
+      return;
+    }
+    await requestCashFareOccupancy({
+      vehicleId,
+      routeId,
+      fromStopId: currentFromStopId,
+      toStopId: currentToStopId,
+    });
+    await loadOccupancy();
   };
 
   const handleTrackingToggle = async () => {
@@ -271,6 +318,61 @@ const HomeScreen = ({ navigation }: any) => {
               <Text style={styles.tripsLabel}>trips today</Text>
               <Text style={styles.tripsCount}>{todayStats.trips}</Text>
             </View>
+          </View>
+        </View>
+
+        {/* Occupancy */}
+        <View style={styles.occupancyCard}>
+          <View style={styles.occupancyHeader}>
+            <View>
+              <Text style={styles.occupancyTitle}>Occupancy</Text>
+              <Text style={styles.occupancyState}>
+                {occupancy
+                  ? occupancy.state === 'seats'
+                    ? 'Seats available'
+                    : occupancy.state
+                  : 'Estimating'}
+              </Text>
+            </View>
+            <Text style={styles.occupancyCount}>
+              {occupancy?.estimatedLoad ?? '—'}
+              <Text style={styles.occupancyCapacity}>
+                {' '}/ {(occupancy?.capacity ?? 12) + (occupancy?.standingAllowance ?? 3)}
+              </Text>
+            </Text>
+          </View>
+          {occupancy ? (
+            <Text style={styles.occupancyMeta}>
+              {occupancy.source} · {Math.round(occupancy.confidence * 100)}% confidence ·
+              updated {new Date(occupancy.updatedAt).toLocaleTimeString('en-GB')}
+            </Text>
+          ) : null}
+
+          <View style={styles.occupancyActions}>
+            <TouchableOpacity
+              style={styles.cashFareButton}
+              onPress={handleCashFare}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.cashFareButtonText}>Cash fare</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.overrideRow}>
+            {([
+              ['full', 'Full'],
+              ['seats', 'Seats available'],
+              ['standing', 'Standing'],
+              ['empty', 'Empty'],
+            ] as [OccupancyState, string][]).map(([state, label]) => (
+              <TouchableOpacity
+                key={state}
+                style={styles.overrideButton}
+                onPress={() => handleOccupancyOverride(state)}
+              >
+                <Text style={styles.overrideButtonText}>{label}</Text>
+              </TouchableOpacity>
+            ))}
           </View>
         </View>
 
@@ -529,6 +631,81 @@ const styles = StyleSheet.create({
     fontSize: 22,
     fontWeight: '700',
     color: colors.textPrimary,
+  },
+  occupancyCard: {
+    backgroundColor: colors.white,
+    marginHorizontal: 20,
+    marginTop: 16,
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  occupancyHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  occupancyTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.textPrimary,
+  },
+  occupancyState: {
+    marginTop: 3,
+    fontSize: 13,
+    color: colors.teal,
+    fontWeight: '600',
+  },
+  occupancyCount: {
+    fontSize: 30,
+    fontWeight: '800',
+    color: colors.textPrimary,
+  },
+  occupancyCapacity: {
+    fontSize: 15,
+    color: colors.textSecondary,
+    fontWeight: '500',
+  },
+  occupancyMeta: {
+    marginTop: 8,
+    fontSize: 12,
+    color: colors.textSecondary,
+  },
+  occupancyActions: {
+    marginTop: 12,
+    flexDirection: 'row',
+  },
+  cashFareButton: {
+    backgroundColor: colors.teal,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  cashFareButtonText: {
+    color: colors.white,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  overrideRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 10,
+  },
+  overrideButton: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    backgroundColor: colors.background,
+  },
+  overrideButtonText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
   },
   trackingCard: {
     backgroundColor: colors.white,

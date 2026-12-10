@@ -48,6 +48,20 @@ export type RouteLeg = {
   fare: string;
 };
 
+export type OccupancyState = 'empty' | 'seats' | 'standing' | 'full';
+
+export type Occupancy = {
+  vehicleId: string;
+  routeId: string | null;
+  estimatedLoad: number;
+  capacity: number;
+  standingAllowance: number;
+  state: OccupancyState;
+  confidence: number;
+  source: 'estimate' | 'manual';
+  updatedAt: string;
+};
+
 export type Ping = {
   ping_id: string;
   vehicleId: string;
@@ -135,6 +149,71 @@ export const acknowledgeAlert = async (alertId: string): Promise<boolean> => {
     return response.ok;
   } catch (error) {
     console.error('Network error acknowledging alert:', error);
+    return false;
+  }
+};
+
+// --- Occupancy --------------------------------------------------------------
+
+export const getVehicleOccupancy = async (
+  vehicleId: string,
+): Promise<Occupancy | null> => {
+  try {
+    const response = await apiFetch(
+      `/api/v1/vehicles/${encodeURIComponent(vehicleId)}/occupancy`,
+    );
+    if (!response.ok) return null;
+    return await response.json();
+  } catch (error) {
+    console.error('Network error reading occupancy:', error);
+    return null;
+  }
+};
+
+export const submitOccupancyOverride = async (
+  vehicleId: string,
+  state: OccupancyState,
+): Promise<Occupancy | null> => {
+  try {
+    const response = await apiFetch(
+      `/api/v1/vehicles/${encodeURIComponent(vehicleId)}/occupancy/override`,
+      { method: 'POST', body: JSON.stringify({ state }) },
+    );
+    if (!response.ok) return null;
+    return await response.json();
+  } catch (error) {
+    console.error('Network error applying occupancy override:', error);
+    return null;
+  }
+};
+
+export const resetOccupancy = async (vehicleId: string): Promise<boolean> => {
+  try {
+    const response = await apiFetch(
+      `/api/v1/vehicles/${encodeURIComponent(vehicleId)}/occupancy/reset`,
+      { method: 'POST' },
+    );
+    return response.ok;
+  } catch (error) {
+    console.error('Network error resetting occupancy:', error);
+    return false;
+  }
+};
+
+export const submitCashFareOccupancy = async (payload: {
+  vehicleId: string;
+  routeId: number;
+  fromStopId: number;
+  toStopId: number;
+}): Promise<boolean> => {
+  try {
+    const response = await apiFetch('/api/v1/occupancy/cash', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return response.ok;
+  } catch (error) {
+    console.error('Network error recording cash fare occupancy:', error);
     return false;
   }
 };

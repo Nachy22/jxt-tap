@@ -18,6 +18,7 @@ import {
 } from './OfflineDb';
 import { ensureDeviceRegistered } from './DeviceService';
 import { sendPings } from './ApiService';
+import { syncPendingOccupancy, requestOccupancyReset } from './OccupancyService';
 
 export type TrackingState = {
   active: boolean;
@@ -222,6 +223,7 @@ export const flushPendingPings = async (): Promise<boolean> => {
       await refreshQueued();
       if (queued.length < MAX_PING_BATCH) break;
     }
+    await syncPendingOccupancy();
     return (await getQueuedPingCount()) === 0;
   } catch (error) {
     console.error('Ping sync failed:', error);
@@ -339,6 +341,7 @@ export const startTrip = async (params: TrackingParams): Promise<void> => {
 };
 
 export const stopTrip = async (): Promise<void> => {
+  const vehicleId = tripParams?.vehicleId || null;
   tripParams = null;
 
   if (startedBackground) {
@@ -358,6 +361,7 @@ export const stopTrip = async (): Promise<void> => {
   patchState({ active: false, startedAt: null });
   await persistActive(false);
   await flushPendingPings(); // push anything still queued
+  if (vehicleId) await requestOccupancyReset(vehicleId); // forced empty on trip stop
 };
 
 // Re-start tracking after an app restart if a trip was active.

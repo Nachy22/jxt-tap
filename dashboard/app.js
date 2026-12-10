@@ -159,6 +159,14 @@ function connectSocket() {
     renderKpis();
   });
 
+  socket.on('occupancy', occupancyUpdate => {
+    if (!occupancyUpdate?.vehicleId) return;
+    const vehicle = state.vehicles.get(occupancyUpdate.vehicleId);
+    if (vehicle) vehicle.occupancy = occupancyUpdate;
+    renderVehicles();
+    renderFleet();
+  });
+
   socket.on('sms:log', () => {
     loadSmsLog();
   });
@@ -297,6 +305,13 @@ function formatAge(timestamp) {
   return `${hrs}h ago`;
 }
 
+function occupancyLabel(v) {
+  const occupancy = v.occupancy;
+  if (!occupancy) return 'unknown';
+  if (occupancy.state === 'seats') return 'seats';
+  return occupancy.state || 'unknown';
+}
+
 function vehiclePresence(v) {
   const t = v.lastSeen ? new Date(v.lastSeen).getTime() : 0;
   const ageMs = Date.now() - t;
@@ -315,7 +330,7 @@ function renderFleet() {
   );
 
   if (filtered.length === 0) {
-    body.innerHTML = '<tr><td colspan="6" class="muted">No vehicles for this selection.</td></tr>';
+    body.innerHTML = '<tr><td colspan="7" class="muted">No vehicles for this selection.</td></tr>';
     return;
   }
 
@@ -327,6 +342,7 @@ function renderFleet() {
       <td>${v.routeId || ''}</td>
       <td>${presence}</td>
       <td>${v.speedKmh == null ? '—' : `${v.speedKmh} km/h`}</td>
+      <td>${occupancyLabel(v)}${v.occupancy ? ` (${v.occupancy.estimatedLoad}/${(v.occupancy.capacity || 12) + (v.occupancy.standingAllowance ?? 3)} · ${formatAge(v.occupancy.updatedAt || v.occupancy.updated_at)})` : ''}</td>
       <td>${formatAge(v.lastSeen)}</td>
       <td>${v.source || ''}</td>`;
     body.appendChild(tr);
@@ -346,7 +362,7 @@ function renderVehicles() {
       fillOpacity: 0.95,
     });
     marker.bindPopup(
-      `<strong>${v.vehicleId}</strong> (${v.routeId})<br>Status: <b>${v.status}</b><br>Speed: ${v.speedKmh} km/h<br>Source: ${v.source}<br>Last seen: ${formatAge(v.lastSeen)}`,
+      `<strong>${v.vehicleId}</strong> (${v.routeId})<br>Status: <b>${v.status}</b><br>Occupancy: <b>${occupancyLabel(v)}</b>${v.occupancy ? ` ${v.occupancy.estimatedLoad}/${(v.occupancy.capacity || 12) + (v.occupancy.standingAllowance ?? 3)} · ${formatAge(v.occupancy.updatedAt || v.occupancy.updated_at)}` : ''}<br>Speed: ${v.speedKmh} km/h<br>Source: ${v.source}<br>Last seen: ${formatAge(v.lastSeen)}`,
     );
     marker.addTo(layers.vehicles);
   }

@@ -44,6 +44,15 @@ db.execute(`
 `);
 
 db.execute(`
+  CREATE TABLE IF NOT EXISTS pending_occupancy (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action_type TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+`);
+
+db.execute(`
   CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

@@ -1,6 +1,7 @@
 const pool = require('../db');
 const network = require('../services/network');
 const vehicles = require('../services/vehicles');
+const occupancy = require('../services/occupancy');
 const { createAlert } = require('../services/alerts');
 
 const EVENT_TYPES = ['tap', 'cash_fare', 'full', 'seats_available', 'incident'];
@@ -19,6 +20,13 @@ const MAX_EVENTS_PER_BATCH = 200;
 
 const isNum = v => typeof v === 'number' && !Number.isNaN(v);
 const sourceOf = item => (item.source === 'sim' ? 'sim' : 'device');
+
+function nextStopId(routeId, stopId) {
+  const stops = network.getRoute(routeId)?.stops || [];
+  const idx = stops.findIndex(stop => stop.stopId === stopId);
+  if (idx < 0) return stops[0]?.stopId || null;
+  return stops[Math.min(idx + 1, stops.length - 1)]?.stopId || null;
+}
 
 // A device token is tied to one vehicle; it may not report for another one.
 const deviceOwnsAll = (req, items) =>
@@ -90,6 +98,15 @@ const recordPings = async (req, res) => {
   }
   for (const p of latestByVehicle.values()) vehicles.updatePosition(p);
 
+  const orderedPings = [...pings].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+  for (const p of orderedPings) {
+    try {
+      await occupancy.processPing(p);
+    } catch (err) {
+      console.error('Failed to update occupancy:', err);
+    }
+  }
+
   return res.status(202).json({ accepted: pings.length });
 };
 
@@ -149,7 +166,30 @@ const recordEvents = async (req, res) => {
   for (const e of events) {
     try {
       if (e.type === 'full' || e.type === 'seats_available') {
-        vehicles.updateStatus(e.vehicleId, e.type);
+        vehicles.updateStatus(e.vehicleId || e.vehicle_id, e.type);
+      }
+
+      const vehicleId = e.vehicleId || e.vehicle_id;
+      const routeId = e.routeId || e.route_id;
+      if (e.type === 'full' && sourceOf(e) === 'sim') {
+        await occupancy.applyManualOverride(vehicleId, 'full');
+      }
+      if (e.type === 'seats_available' && sourceOf(e) === 'sim') {
+        await occupancy.applyManualOverride(vehicleId, 'seats');
+      }
+
+      if (e.type === 'cash_fare' || (e.type === 'tap' && sourceOf(e) === 'sim')) {
+        const boardStopId = e.stopId;
+        const alightStopId =
+          e.alightStopId || e.alight_stop_id || e.toStopId || e.to_stop_id ||
+          nextStopId(routeId, boardStopId);
+        await occupancy.addLeg({
+          vehicleId,
+          routeId,
+          boardStopId,
+          alightStopId,
+          kind: e.type === 'cash_fare' ? 'cash' : 'sim',
+        });
       }
 
       if (e.type === 'incident') {
