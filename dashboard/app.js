@@ -392,7 +392,9 @@ async function loadSegmentHistory(segmentId) {
     for (const item of items) {
       const li = document.createElement('li');
       const when = item.createdAt || item.timestamp || item.created_at;
-      li.innerHTML = `<div class="alert-meta"><span>${item.eventType || item.event_type || item.type || 'change'}</span><span>${formatAge(when)}</span></div><div class="alert-body">${item.severity || ''} ${item.fromState || item.from_state || ''}${item.toState || item.to_state ? ` → ${item.toState || item.to_state}` : ''}${item.durationMs ? ` · ${Math.round(item.durationMs / 60000)}m` : ''}</div>`;
+      const vehicleCount = item.vehicleCount ?? item.vehicle_count ?? 0;
+      const durationMs = item.durationMs ?? item.duration_ms;
+      li.innerHTML = `<div class="alert-meta"><span>${item.eventType || item.event_type || item.type || 'change'}</span><span>${formatAge(when)}</span></div><div class="alert-body">${item.severity || ''} ${item.fromState || item.from_state || ''}${item.toState || item.to_state ? ` → ${item.toState || item.to_state}` : ''} · ${vehicleCount} vehicles${durationMs != null ? ` · ${Math.round(durationMs / 60000)}m` : ''}</div>`;
       list.appendChild(li);
     }
   } catch (err) {

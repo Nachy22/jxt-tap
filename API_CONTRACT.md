@@ -487,6 +487,21 @@ Provider receipts `queued`, `sent`, `delivered`, `failed`. `SMS_GATEWAY_URL`
 Ethio Telecom Direct requires deployment-specific base URL/credentials adapter
 configuration. Retry + rate limits use durable `sms_messages`, not FCM.
 
+`SMS_PROVIDER=ethio-telecom-direct` selects the Ethio Telecom Direct Bulk SMS
+adapter. It sends one JSON POST per recipient with recipient, message, and optional
+sender fields. `ETHIO_TELECOM_DIRECT_BASE_URL` (aliases `_URL`, `_ENDPOINT`) is
+required; `ETHIO_TELECOM_DIRECT_API_KEY` or `_TOKEN`, `_API_KEY_HEADER`
+(default `Authorization`), `_AUTH_SCHEME` (default `Bearer`),
+`_USERNAME` + `_PASSWORD`, `_SENDER` or `_SENDER_ID`, `_SENDER_FIELD`,
+`_RECIPIENT_FIELD`, `_MESSAGE_FIELD`, and `_URL`/`_BASE_URL`/`_ENDPOINT`
+are optional. Recipient/message/sender field names default to `to`, `message`,
+`sender`. Provider `providerMessageId`, `messageId`, `message_id`, `id`, `sid`,
+`reference`, `referenceId`, `reference_id`, `requestId`, `request_id`,
+`transactionId`, or `transaction_id` is stored when returned.
+Carrier-specific endpoint, sender registration, credentials, receipt status
+mapping, and any provider-required request aliases are deployment configuration;
+delivery receipts use the SMS webhook in section 6.3.
+
 ### Scheduler + simulator
 
 In-process scheduler `CONGESTION_SCHEDULER=inline` (default); `external` uses

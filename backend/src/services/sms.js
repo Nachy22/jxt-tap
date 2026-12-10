@@ -10,7 +10,7 @@ const SMS_MAX_LENGTH = 160;
 const KIND_LABELS = { incident: 'Incident', congestion: 'Congestion', full: 'Full bus' };
 const SMS_STATUSES = ['queued', 'sent', 'delivered', 'failed'];
 
-const DAILY_PER_DEVICE = Number(process.env.SMS_DAILY_MAX_PER_DEVICE || 20);
+const DAILY_PER_DEVICE = Number(process.env.SMS_DAILY_MAX_PER_DEVICE || 18);
 const DAILY_TOTAL = Number(process.env.SMS_DAILY_MAX_TOTAL || 500);
 const DEVICE_PER_MINUTE = Number(process.env.SMS_DEVICE_RATE_PER_MINUTE || 6);
 const DAILY_SPEND_CAP = Number(process.env.SMS_DAILY_SPEND_CAP || 5); // in SMS currency units
@@ -40,9 +40,8 @@ function maskPhone(phone) {
   return `${value.slice(0, 3)}••••${value.slice(-2)}`;
 }
 
-function routeIdNumber(routeId) {
-  const match = String(routeId || '').match(/(\d+)/);
-  return match ? Number(match[1]) : null;
+function routeIdString(routeId) {
+  return String(routeId || '');
 }
 
 // --- provider adapters ------------------------------------------------------
@@ -99,8 +98,95 @@ async function sendViaWebhook(to, message) {
   return { providerMessageId, status: data.status === 'delivered' ? 'delivered' : 'sent' };
 }
 
+function envValue(...names) {
+  for (const name of names) {
+    if (process.env[name]) return process.env[name];
+  }
+  return null;
+}
+
+async function sendViaEthioTelecomDirect(to, message) {
+  const url = envValue(
+    'ETHIO_TELECOM_DIRECT_URL',
+    'ETHIO_TELECOM_DIRECT_BASE_URL',
+    'ETHIO_TELECOM_DIRECT_ENDPOINT',
+  );
+  if (!url) {
+    const err = new Error('No Ethio Telecom Direct Bulk SMS endpoint configured (ETHIO_TELECOM_DIRECT_BASE_URL)');
+    err.permanent = true;
+    throw err;
+  }
+
+  const headers = { 'Content-Type': 'application/json' };
+  const apiKey = envValue('ETHIO_TELECOM_DIRECT_API_KEY', 'ETHIO_TELECOM_DIRECT_TOKEN');
+  const apiKeyHeader = process.env.ETHIO_TELECOM_DIRECT_API_KEY_HEADER || 'Authorization';
+  if (apiKey) {
+    const scheme = process.env.ETHIO_TELECOM_DIRECT_AUTH_SCHEME ?? 'Bearer';
+    headers[apiKeyHeader] = apiKeyHeader.toLowerCase() === 'authorization' && scheme
+      ? `${scheme} ${apiKey}`
+      : apiKey;
+  }
+
+  const username = envValue('ETHIO_TELECOM_DIRECT_USERNAME', 'ETHIO_TELECOM_DIRECT_USER');
+  const password = process.env.ETHIO_TELECOM_DIRECT_PASSWORD;
+  if (username && password) {
+    headers.Authorization = `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`;
+  }
+
+  const recipientField = process.env.ETHIO_TELECOM_DIRECT_RECIPIENT_FIELD || 'to';
+  const messageField = process.env.ETHIO_TELECOM_DIRECT_MESSAGE_FIELD || 'message';
+  const senderField = process.env.ETHIO_TELECOM_DIRECT_SENDER_FIELD || 'sender';
+  const payload = {
+    [recipientField]: to,
+    [messageField]: message,
+  };
+  const sender = envValue('ETHIO_TELECOM_DIRECT_SENDER', 'ETHIO_TELECOM_DIRECT_SENDER_ID', 'SMS_FROM_NUMBER');
+  if (sender) payload[senderField] = sender;
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+
+  const raw = await response.text();
+  let data = {};
+  try {
+    data = raw ? JSON.parse(raw) : {};
+  } catch {
+    data = {};
+  }
+
+  if (!response.ok) {
+    throw new Error(`Ethio Telecom Direct Bulk SMS returned ${response.status}`);
+  }
+  if (data.success === false || data.ok === false || data.status === 'failed' || data.status === 'error') {
+    throw new Error(`Ethio Telecom Direct Bulk SMS rejected message${data.error ? `: ${data.error}` : ''}`);
+  }
+
+  const providerMessageId =
+    data.providerMessageId ??
+    data.messageId ??
+    data.message_id ??
+    data.id ??
+    data.sid ??
+    data.reference ??
+    data.referenceId ??
+    data.reference_id ??
+    data.requestId ??
+    data.request_id ??
+    data.transactionId ??
+    data.transaction_id ??
+    null;
+  return { providerMessageId, status: data.status === 'delivered' ? 'delivered' : 'sent' };
+}
+
 async function sendSms(to, message) {
   if (process.env.SMS_MODE === 'mock' || demoMode()) return sendViaConsoleMock(to, message);
+  const provider = String(envValue('SMS_PROVIDER', 'SMS_GATEWAY_PROVIDER', 'SMS_MODE') || 'webhook').toLowerCase();
+  if (['ethio-telecom-direct', 'ethiotelecom-direct', 'ethio_telecom_direct', 'ethio-telecom', 'ethiotelecom'].includes(provider)) {
+    return sendViaEthioTelecomDirect(to, message);
+  }
   return sendViaWebhook(to, message);
 }
 
@@ -280,8 +366,8 @@ async function dispatchOne({ alertId, deviceId, toNumber, message, congestion = 
 // Send an alert (alerts.js shape; alertId numeric or A-0012) to conductors on
 // the route who opted in. Conductor phone numbers are never exposed publicly.
 async function sendSmsAlertToRoute(routeId, alert, options = {}) {
-  const numericRouteId = routeIdNumber(routeId);
-  if (numericRouteId === null) return;
+  const routeIdText = routeIdString(routeId);
+  if (!routeIdText) return;
 
   const message = smsBodyForAlert(alert);
   const alertIdNumber = alert.id ?? (alert.alertId ? Number(String(alert.alertId).replace(/\D/g, '')) : null);
@@ -290,10 +376,14 @@ async function sendSmsAlertToRoute(routeId, alert, options = {}) {
     `SELECT d.id AS device_id, d.conductor_phone, d.vehicle_id, v.route_id
      FROM devices d
      JOIN vehicles v ON v.plate_number = d.vehicle_id
-     WHERE v.route_id = $1
+     WHERE (
+         v.route_id::text = $1::text
+         OR ('R' || v.route_id::text) = $1::text
+         OR v.route_id::text = regexp_replace($1::text, '^\\D+', '', '')
+       )
        AND d.sms_consent = true
        AND d.conductor_phone IS NOT NULL`,
-    [numericRouteId],
+    [routeIdText],
   );
 
   let selected = recipients.rows;
@@ -348,6 +438,7 @@ async function getSmsLog(limit = 50) {
 
 module.exports = {
   sendSmsAlertToRoute,
+  sendViaEthioTelecomDirect,
   applyReceipt,
   getSmsLog,
   truncate,

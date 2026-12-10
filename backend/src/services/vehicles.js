@@ -34,11 +34,28 @@ function updatePosition(ping) {
     heading: typeof ping.heading === 'number' ? ping.heading : null,
     accuracy: typeof ping.accuracy === 'number' ? ping.accuracy : null,
     currentSegmentId,
+    lastStopId: current?.lastStopId || null,
     status: statuses.get(ping.vehicleId) || 'seats_available',
     lastSeen: ping.timestamp,
     source: ping.source === 'sim' ? 'sim' : 'device',
   });
   push(ping.vehicleId);
+}
+
+function updateLastStop(vehicleId, routeId, stopId) {
+  if (!vehicleId || !stopId) return;
+  const current = positions.get(vehicleId);
+  const vehicle = current || {
+    vehicleId,
+    routeId,
+    lat: null,
+    lng: null,
+    currentSegmentId: null,
+    status: statuses.get(vehicleId) || 'seats_available',
+  };
+  vehicle.routeId = vehicle.routeId || routeId;
+  vehicle.lastStopId = stopId;
+  positions.set(vehicleId, vehicle);
 }
 
 function updateStatus(vehicleId, status) {
@@ -102,6 +119,7 @@ function isAhead(vehicleId, targetSegmentId) {
 
 module.exports = {
   updatePosition,
+  updateLastStop,
   updateStatus,
   setShift,
   isShiftActive,

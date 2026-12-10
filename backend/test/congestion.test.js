@@ -79,3 +79,119 @@ test('stop geofence check finds pings inside a GTFS-style stop', () => {
   const stop = route.stops[0];
   assert.equal(congestion.nearAnyStop('R1', stop.lat, stop.lng), true);
 });
+
+test('Ethio Telecom Direct adapter posts configured bulk SMS fields and reads provider id', async () => {
+  const sms = require('../src/services/sms');
+  const originalFetch = global.fetch;
+  const originalEnv = { ...process.env };
+  let captured = null;
+
+  process.env.ETHIO_TELECOM_DIRECT_BASE_URL = 'https://ethio.example/bulk-sms';
+  process.env.ETHIO_TELECOM_DIRECT_API_KEY = 'test-key';
+  process.env.ETHIO_TELECOM_DIRECT_SENDER = 'JxtTap';
+  process.env.ETHIO_TELECOM_DIRECT_RECIPIENT_FIELD = 'msisdn';
+  process.env.ETHIO_TELECOM_DIRECT_MESSAGE_FIELD = 'text';
+  global.fetch = async (url, options) => {
+    captured = { url, options };
+    return { ok: true, text: async () => JSON.stringify({ messageId: 'et-123' }) };
+  };
+
+  try {
+    const message = 'JxtTap: Heavy traffic ahead (Bole-Megenagna), ~12m delay. Next stop ETA +8m.';
+    const result = await sms.sendViaEthioTelecomDirect('+251911111111', message);
+    assert.equal(result.providerMessageId, 'et-123');
+    assert.equal(captured.url, 'https://ethio.example/bulk-sms');
+    assert.equal(captured.options.method, 'POST');
+    assert.equal(captured.options.headers.Authorization, 'Bearer test-key');
+    assert.equal(captured.options.headers['Content-Type'], 'application/json');
+    assert.deepEqual(JSON.parse(captured.options.body), {
+      msisdn: '+251911111111',
+      text: message,
+      sender: 'JxtTap',
+    });
+    assert.ok(message.length <= 160);
+    assert.equal(/[^\x20-\x7E]/.test(message), false);
+  } finally {
+    global.fetch = originalFetch;
+    process.env = originalEnv;
+  }
+});
+
+test('cleared congestion history records event duration', async () => {
+  const pool = require('../src/db');
+  const originalQuery = pool.query;
+  const historyInserts = [];
+  let livePings = [];
+  network.load();
+
+  const segment = network.getSegments()[0];
+  const route = network.getRoute(segment.routeId);
+  let point = null;
+  for (let i = segment.startIdx; i <= segment.endIdx; i += 1) {
+    const [lng, lat] = route.coordinates[i];
+    if (
+      network.locateSegment(segment.routeId, lat, lng)?.segmentId === segment.segmentId &&
+      !congestion.nearAnyStop(segment.routeId, lat, lng)
+    ) {
+      point = { lat, lng };
+      break;
+    }
+  }
+  assert.ok(point);
+
+  pool.query = async (sql, params = []) => {
+    if (sql.includes('FROM location_pings') && sql.includes('make_interval(days')) return { rows: [] };
+    if (sql.includes('FROM location_pings') && sql.includes('make_interval(mins')) return { rows: livePings };
+    if (sql.includes('INSERT INTO alerts')) {
+      return {
+        rows: [{
+          id: 1,
+          kind: 'congestion',
+          subtype: null,
+          route_id: params[2],
+          segment_id: params[3],
+          lat: null,
+          lng: null,
+          message: params[7],
+          created_at: new Date(),
+        }],
+      };
+    }
+    if (sql.includes('INSERT INTO segment_state_history')) {
+      historyInserts.push({ sql, params });
+      return { rows: [] };
+    }
+    if (sql.includes('FROM sms_messages')) return { rows: [] };
+    if (sql.includes('FROM devices')) return { rows: [] };
+    return { rows: [] };
+  };
+
+  try {
+    await congestion.rebuildBaselines();
+    livePings = ['BUS-A', 'BUS-B'].map(vehicleId => ({
+      vehicle_id: vehicleId,
+      route_id: segment.routeId,
+      speed_kmh: 1,
+      recorded_at: new Date().toISOString(),
+      lat: point.lat,
+      lng: point.lng,
+    }));
+    await congestion.recompute();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    livePings = ['BUS-A', 'BUS-B'].map(vehicleId => ({
+      vehicle_id: vehicleId,
+      route_id: segment.routeId,
+      speed_kmh: 30,
+      recorded_at: new Date().toISOString(),
+      lat: point.lat,
+      lng: point.lng,
+    }));
+    await congestion.recompute();
+
+    const cleared = historyInserts.find(item => item.params[2] === 'cleared');
+    assert.ok(cleared);
+    assert.ok(cleared.params[9] >= 20, `durationMs=${cleared.params[9]}`);
+  } finally {
+    pool.query = originalQuery;
+  }
+});

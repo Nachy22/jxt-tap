@@ -171,6 +171,7 @@ const recordEvents = async (req, res) => {
 
       const vehicleId = e.vehicleId || e.vehicle_id;
       const routeId = e.routeId || e.route_id;
+      if (e.stopId) vehicles.updateLastStop(vehicleId, routeId, e.stopId);
       if (e.type === 'full' && sourceOf(e) === 'sim') {
         await occupancy.applyManualOverride(vehicleId, 'full');
       }

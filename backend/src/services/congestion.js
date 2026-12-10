@@ -30,6 +30,7 @@ let latest = new Map(); // segmentId -> segment status object
 let updatedAt = null;
 let baselines = new Map(); // `${segmentId}|${hour}|${dow}` -> km/h
 let timer = null;
+let inFlightRecompute = null;
 let lastBaselineRebuildAt = 0;
 const slowSince = new Map(); // segmentId -> first slowdown timestamp
 const activeSince = new Map(); // segmentId -> first active timestamp
@@ -275,7 +276,7 @@ async function pruneCongestionData() {
   await pool.query(`DELETE FROM segment_baselines WHERE updated_at < NOW() - make_interval(days => $1::int)`, [HISTORY_DAYS]);
 }
 
-async function recompute() {
+async function recomputeOnce() {
   if (Date.now() - lastBaselineRebuildAt > Number(process.env.CONGESTION_BASELINE_REBUILD_MS || 60 * 60 * 1000)) {
     await rebuildBaselines().catch(err => console.error('Congestion baseline rebuild failed:', err.message));
   }
@@ -312,6 +313,10 @@ async function recompute() {
   for (const segment of network.getSegments()) {
     const b = buckets.get(segment.segmentId);
     const prev = latest.get(segment.segmentId);
+    const previousActiveSince =
+      activeSince.get(segment.segmentId) ||
+      (prev?.activeSince ? Date.parse(prev.activeSince) : null) ||
+      null;
     const vehicleCount = b ? b.vehicles.size : 0;
     let avgSpeedKmh = null;
     let state = 'unknown';
@@ -417,14 +422,20 @@ async function recompute() {
     }
 
     if (out.state === 'cleared' && prev?.state === 'active') {
-      const durationMs = activeSinceValue ? now - activeSinceValue : 0;
+      const durationMs = previousActiveSince ? Math.max(0, now - previousActiveSince) : 0;
       realtime.toDashboards('congestion:cleared', out);
       await insertHistory({
         segmentId: out.segmentId, routeId: out.routeId, eventType: 'cleared',
         fromState: prev.state, toState: out.state, severity: prev.severity,
         avgSpeedKmh: out.avgSpeedKmh, baselineSpeedKmh: out.baselineSpeedKmh, vehicleCount: out.vehicleCount, durationMs,
       });
-      if (process.env.CONGESTION_CLEAR_SMS === 'true') await createCongestionClear(segment, out);
+      if (process.env.CONGESTION_CLEAR_SMS === 'true') {
+        await createCongestionClear(
+          segment,
+          out,
+          previousActiveSince ? new Date(previousActiveSince).toISOString() : null,
+        );
+      }
     }
 
     next.set(segment.segmentId, out);
@@ -432,6 +443,14 @@ async function recompute() {
 
   latest = next;
   updatedAt = new Date().toISOString();
+}
+
+async function recompute() {
+  if (inFlightRecompute) return inFlightRecompute;
+  inFlightRecompute = recomputeOnce().finally(() => {
+    inFlightRecompute = null;
+  });
+  return inFlightRecompute;
 }
 
 function recipientFilterForSegment(segmentId, { requireActive = process.env.CONGESTION_REQUIRE_ACTIVE_SHIFT !== 'false' } = {}) {
@@ -442,9 +461,15 @@ function recipientFilterForSegment(segmentId, { requireActive = process.env.CONG
   };
 }
 
-async function recipientFilterForClear(segmentId) {
+async function recipientFilterForActive(segmentId, eventStartedAt = null) {
   let receivedDeviceIds = [];
   try {
+    const params = [segmentId];
+    const eventFilter = [];
+    if (eventStartedAt) {
+      params.push(eventStartedAt);
+      eventFilter.push(`AND s.created_at >= $${params.length}::timestamptz`);
+    }
     const result = await pool.query(
       `SELECT DISTINCT s.device_id
        FROM sms_messages s
@@ -453,8 +478,38 @@ async function recipientFilterForClear(segmentId) {
          AND a.segment_id = $1
          AND a.message LIKE 'Heavy traffic between%'
          AND s.status <> 'failed'
-         AND s.created_at > NOW() - interval '6 hours'`,
-      [segmentId],
+         ${eventFilter.join(' ')}`,
+      params,
+    );
+    receivedDeviceIds = result.rows.map(row => row.device_id);
+  } catch (err) {
+    console.error('Failed to check active recipients:', err.message);
+  }
+
+  const approaching = recipientFilterForSegment(segmentId);
+  return recipient => approaching(recipient) && !receivedDeviceIds.includes(recipient.device_id);
+}
+
+async function recipientFilterForClear(segmentId, eventStartedAt = null) {
+  let receivedDeviceIds = [];
+  try {
+    const params = [segmentId];
+    const eventFilter = [];
+    if (eventStartedAt) {
+      params.push(eventStartedAt);
+      eventFilter.push(`AND s.created_at >= $${params.length}::timestamptz`);
+    }
+    const result = await pool.query(
+      `SELECT DISTINCT s.device_id
+       FROM sms_messages s
+       JOIN alerts a ON a.id = s.alert_id
+       WHERE a.kind = 'congestion'
+         AND a.segment_id = $1
+         AND a.message LIKE 'Heavy traffic between%'
+         AND s.status <> 'failed'
+         AND s.created_at > NOW() - interval '6 hours'
+         ${eventFilter.join(' ')}`,
+      params,
     );
     receivedDeviceIds = result.rows.map(row => row.device_id);
   } catch (err) {
@@ -465,7 +520,7 @@ async function recipientFilterForClear(segmentId) {
   return recipient => receivedDeviceIds.includes(recipient.device_id) && approaching(recipient);
 }
 
-async function dispatchTargetedCongestionSms({ segment, seg, smsMessage, eventType, kind = 'congestion' }) {
+async function dispatchTargetedCongestionSms({ segment, seg, smsMessage, eventType, kind = 'congestion', eventStartedAt = null }) {
   try {
     const alert = await createAlert({
       kind,
@@ -481,7 +536,7 @@ async function dispatchTargetedCongestionSms({ segment, seg, smsMessage, eventTy
     });
     const alertId = Number(String(alert.alertId || '').replace(/\D/g, '')) || null;
     const recipientFilter = eventType === 'cleared'
-      ? await recipientFilterForClear(seg.segmentId)
+      ? await recipientFilterForClear(seg.segmentId, eventStartedAt)
       : recipientFilterForSegment(seg.segmentId);
     await sendSmsAlertToRoute(seg.routeId, {
       ...alert,
@@ -525,20 +580,20 @@ async function createCongestionAlert(segment, seg, eventType) {
       id: alertId,
       kind: 'congestion',
       smsMessage,
-    }, { recipientFilter: recipientFilterForSegment(seg.segmentId) });
+    }, { recipientFilter: await recipientFilterForActive(seg.segmentId, seg.activeSince || null) });
   } catch (err) {
     console.error('Failed to create congestion alert:', err);
   }
 }
 
-async function createCongestionClear(segment, seg) {
+async function createCongestionClear(segment, seg, eventStartedAt = null) {
   const smsMessage = `JxtTap: Clear ahead (${gsm7(`${segment.fromStop.name}-${segment.toStop.name}`).slice(0, 48)}).`.slice(0, 160);
-  await dispatchTargetedCongestionSms({ segment, seg, smsMessage, eventType: 'cleared' });
+  await dispatchTargetedCongestionSms({ segment, seg, smsMessage, eventType: 'cleared', eventStartedAt });
 }
 
 function start() {
   const run = () => recompute().catch(err => console.error('Congestion check failed:', err.message));
-  run();
+  loadStoredBaselines().then(run);
   timer = setInterval(run, RECOMPUTE_EVERY_MS);
   const prune = () => pruneCongestionData().catch(err => console.error('Congestion prune failed:', err.message));
   prune();
