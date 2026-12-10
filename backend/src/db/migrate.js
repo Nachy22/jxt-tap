@@ -12,10 +12,15 @@ async function runMigration() {
       path.join(__dirname, 'occupancy-migration.sql'),
       'utf8',
     );
+    const congestionSql = fs.readFileSync(
+      path.join(__dirname, 'congestion-migration.sql'),
+      'utf8',
+    );
 
     console.log('Running migrations...');
     await pool.query(sql);
     await pool.query(occupancySql);
+    await pool.query(congestionSql);
     console.log('All tables created successfully!');
   } catch (err) {
     console.error('Migration failed:', err);

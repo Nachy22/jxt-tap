@@ -411,3 +411,98 @@ and queued occupancy actions arrive.
 
 - Up: `node backend/src/db/migrate.js` applies `occupancy-migration.sql`.
 - Down: `node backend/src/db/migrate-occupancy-down.js`.
+
+---
+
+## 12. Congestion engine v2 + targeted conductor SMS
+
+### Segment output (extends 5.2)
+
+`GET /api/v1/segments/status` returns per segment `segmentId`, `routeId`,
+`avgSpeedKmh`, `normalSpeedKmh`, `baselineSpeedKmh`, `baselineSource`, `status`
+(backward-compatible `free|slow|congested|unknown`), `state`
+(`active|cleared|unknown`), `severity` (`moderate|severe|null`),
+`vehicleCount`, `speedRatio`, `estimatedDelayMin`, `nextStopEtaMin`,
+`lastTelemetryAt`, `telemetryAgeSeconds`, `activeSince`, `updatedAt`.
+
+**Baselines.** Historical `segment_baselines` are keyed by
+`(segment_id, hour_of_day, day_of_week)`, learned from recorded pings including
+late-synced batches over `CONGESTION_BASELINE_DAYS` (90); fallback is route
+`normalSpeedKmh`. Pings inside `CONGESTION_STOP_GEOFENCE_RADIUS_M` around stops
+are excluded; stopped dwell is not road slowdown. Live evaluation uses
+`recorded_at`, never `received_at`, and only pings in `CONGESTION_WINDOW_MINUTES`.
+Stale or late-synced offline pings do not trigger live alerts; segments without
+fresh telemetry are `unknown`. GPS is matched to verified route/stop segments
+loaded from `routes.geojson`; unmatched/off-route pings are ignored.
+
+**Condition.** Raise `moderate` when speed/baseline is below
+`CONGESTION_RAISE_MODERATE_RATIO` (0.55); raise `severe` below
+`CONGESTION_RAISE_SEVERE_RATIO` (0.35); clear at or above
+`CONGESTION_CLEAR_RATIO` (0.70); severe?moderate threshold is
+`CONGESTION_CLEAR_SEVERE_TO_MODERATE_RATIO`. Raise requires `>=
+CONGESTION_MIN_VEHICLES` (2 live vehicles) **or** `>=
+CONGESTION_SUSTAINED_SLOWDOWN_MS` (5 min) sustained slowdown. Separate
+raise/clear ratios provide hysteresis. `estimatedDelayMin` uses segment length
+and observed speed vs baseline; `nextStopEtaMin` uses current speed.
+
+### Socket.IO
+
+- `segment:status` � changed segment
+- `congestion:raised` � active raised
+- `congestion:updated` � severity/active details changed or escalated
+- `congestion:cleared` � active?cleared
+- history API `GET /api/v1/congestion/history?segmentId=R1-S01-S02&routeId=R1&limit=50`
+- `POST /api/v1/vehicles/:id/shift` `{ "active": true }` Start/Stop Trip shift lifecycle
+
+`segment_state_history` records `raised`, `escalated`, `cleared`, `unknown`
+as emitted, `from_state`, `to_state`, `severity`, `vehicle_count`, speeds,
+`duration_ms`, timestamp. Raw pings + segment history are pruned after
+`CONGESTION_HISTORY_DAYS` (90); `segment_baselines` are retained as rollups.
+
+### SMS targeting + templates (Ethio Telecom Direct / generic webhook)
+
+Congestion SMS replaces in-app FCM push. Recipients are active registered
+conductors with `sms_consent` on the route, **active shifts**, on-route,
+**ahead** vehicles only; vehicles already passed, opposite-direction, off-route,
+or `Stop Trip` vehicles receive nothing. Unknown latest stop/leg cannot confirm
+ahead. `CONGESTION_REQUIRE_ACTIVE_SHIFT=false` disables shift filtering.
+
+One SMS per congestion event per segment per vehicle. Shared per-bus daily total
+`SMS_DAILY_MAX_PER_DEVICE` (18 recommended); congestion `SMS_CONGESTION_DAILY_PER_BUS`
+default **5**; global `SMS_DAILY_MAX_TOTAL`, per-minute `SMS_DEVICE_RATE_PER_MINUTE`,
+`SMS_DAILY_SPEND_CAP`, `SMS_ESTIMATED_COST`, `SMS_MAX_RETRIES`, and `SMS_MODE=mock`
+or `DEMO_MODE`. `CONGESTION_ALERT_COOLDOWN_MS` limits alert cooldown. Clear SMS is only
+sent when `CONGESTION_CLEAR_SMS=true`, only to approaching vehicles that received
+the active alert and have not yet passed the segment. Dispatch log + receipts are in SMS
+sections 6.2�6.3; congestion `kind=congestion`; no Unicode/Amharic UCS-2.
+
+Template, max **160 GSM-7 ASCII**, truncated:
+```text
+JxtTap: Heavy traffic ahead (Bole-Megenagna), ~12m delay. Next stop ETA +8m.
+```
+Moderate uses `Moderate traffic`. Fields: affected stretch, `moderate|severe`,
+estimated delay, updated next-stop ETA. Clear template `JxtTap: Clear ahead (...).`
+Provider receipts `queued`, `sent`, `delivered`, `failed`. `SMS_GATEWAY_URL`
++ optional `SMS_GATEWAY_API_KEY`, `SMS_FROM_NUMBER`, `SMS_WEBHOOK_SECRET`;
+Ethio Telecom Direct requires deployment-specific base URL/credentials adapter
+configuration. Retry + rate limits use durable `sms_messages`, not FCM.
+
+### Scheduler + simulator
+
+In-process scheduler `CONGESTION_SCHEDULER=inline` (default); `external` uses
+`node backend/src/worker.js`; `off` disables. Worker separation is ready for a
+Render Background Worker; current recommendation is Render Starter in-process.
+Every `CONGESTION_RECOMPUTE_MS`; baseline rebuild `CONGESTION_BASELINE_REBUILD_MS`.
+
+Simulator marks shifts and emits stop dwells/slowdowns. Replay a recording
+(including stop dwells + slowdowns), strictly mock SMS, no live carrier:
+```bash
+node simulator/replay.js recorded-trip.json --speed 4 --url http://localhost:3000
+```
+Run replay against a backend started with `SMS_MODE=mock`; `SMS_GATEWAY_URL`
+must not be set to a live provider.
+
+### Reversible migration
+
+Up `node backend/src/db/migrate.js`; down `node backend/src/db/migrate-congestion-down.js`.
+SQL `congestion-migration.sql`, `congestion-migration-down.sql`.

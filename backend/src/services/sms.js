@@ -16,6 +16,7 @@ const DEVICE_PER_MINUTE = Number(process.env.SMS_DEVICE_RATE_PER_MINUTE || 6);
 const DAILY_SPEND_CAP = Number(process.env.SMS_DAILY_SPEND_CAP || 5); // in SMS currency units
 const COST_PER_MESSAGE = Number(process.env.SMS_ESTIMATED_COST || 0.01);
 const MAX_RETRIES = Number(process.env.SMS_MAX_RETRIES || 2);
+const CONGESTION_DAILY_PER_BUS = Number(process.env.SMS_CONGESTION_DAILY_PER_BUS || 5);
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const formatAlertId = id => `A-${String(id).padStart(4, '0')}`;
@@ -23,10 +24,11 @@ const formatAlertId = id => `A-${String(id).padStart(4, '0')}`;
 function truncate(text, max = SMS_MAX_LENGTH) {
   const value = String(text || '');
   if (value.length <= max) return value;
-  return `${value.slice(0, max - 1).trimEnd()}…`.slice(0, max);
+  return `${value.slice(0, max - 3).trimEnd()}...`.slice(0, max);
 }
 
 function smsBodyForAlert(alert) {
+  if (alert.smsMessage) return truncate(String(alert.smsMessage));
   const kind = KIND_LABELS[alert.kind] || 'Alert';
   const location = alert.segmentId ? ` ${alert.segmentId}` : '';
   return truncate(`[JxtTap] ${kind}${location}: ${alert.message}`);
@@ -98,20 +100,24 @@ async function sendViaWebhook(to, message) {
 }
 
 async function sendSms(to, message) {
-  if (demoMode()) return sendViaConsoleMock(to, message);
+  if (process.env.SMS_MODE === 'mock' || demoMode()) return sendViaConsoleMock(to, message);
   return sendViaWebhook(to, message);
 }
 
 // --- caps -------------------------------------------------------------------
 
-async function checkCaps(deviceId) {
+async function checkCaps(deviceId, { congestion = false } = {}) {
   const result = await pool.query(
     `SELECT
-       COUNT(*) FILTER (WHERE device_id = $1 AND created_at::date = CURRENT_DATE) AS device_daily,
-       COUNT(*) FILTER (WHERE created_at::date = CURRENT_DATE) AS total_daily,
-       COUNT(*) FILTER (WHERE device_id = $1 AND created_at > now() - interval '1 minute') AS device_minute,
-       COUNT(*) FILTER (WHERE created_at::date = CURRENT_DATE AND status IN ('sent','delivered')) AS sent_daily
-     FROM sms_messages`,
+       COUNT(*) FILTER (WHERE s.device_id = $1 AND s.created_at::date = CURRENT_DATE) AS device_daily,
+       COUNT(*) FILTER (WHERE s.created_at::date = CURRENT_DATE) AS total_daily,
+       COUNT(*) FILTER (WHERE s.device_id = $1 AND s.created_at > now() - interval '1 minute') AS device_minute,
+       COUNT(*) FILTER (WHERE s.created_at::date = CURRENT_DATE AND s.status IN ('sent','delivered')) AS sent_daily,
+       COUNT(*) FILTER (
+         WHERE s.device_id = $1 AND s.created_at::date = CURRENT_DATE AND a.kind = 'congestion'
+       ) AS congestion_daily
+     FROM sms_messages s
+     LEFT JOIN alerts a ON a.id = s.alert_id`,
     [deviceId],
   );
   const counts = result.rows[0] || {};
@@ -119,6 +125,7 @@ async function checkCaps(deviceId) {
   if (Number(counts.device_daily) >= DAILY_PER_DEVICE) return 'daily per-device SMS cap reached';
   if (Number(counts.total_daily) >= DAILY_TOTAL) return 'daily total SMS cap reached';
   if (Number(counts.device_minute) >= DEVICE_PER_MINUTE) return 'SMS rate limit reached';
+  if (congestion && Number(counts.congestion_daily) >= CONGESTION_DAILY_PER_BUS) return 'daily congestion SMS cap reached';
   if (DAILY_SPEND_CAP > 0 && Number(counts.sent_daily) * COST_PER_MESSAGE >= DAILY_SPEND_CAP) {
     return 'daily SMS spend cap reached';
   }
@@ -235,8 +242,16 @@ async function applyReceipt({ providerMessageId, status, timestamp, error, recei
 
 // --- dispatch ----------------------------------------------------------------
 
-async function dispatchOne({ alertId, deviceId, toNumber, message }) {
-  const capError = await checkCaps(deviceId);
+async function dispatchOne({ alertId, deviceId, toNumber, message, congestion = false }) {
+  if (congestion && alertId) {
+    const duplicate = await pool.query(
+      `SELECT 1 FROM sms_messages WHERE alert_id = $1 AND device_id = $2 LIMIT 1`,
+      [alertId, deviceId],
+    );
+    if (duplicate.rows.length > 0) return { sent: false, reason: 'already sent for this congestion event' };
+  }
+
+  const capError = await checkCaps(deviceId, { congestion });
   if (capError) {
     await logFailed({ alertId, deviceId, toNumber, message, error: capError });
     return { sent: false, reason: capError };
@@ -264,7 +279,7 @@ async function dispatchOne({ alertId, deviceId, toNumber, message }) {
 
 // Send an alert (alerts.js shape; alertId numeric or A-0012) to conductors on
 // the route who opted in. Conductor phone numbers are never exposed publicly.
-async function sendSmsAlertToRoute(routeId, alert) {
+async function sendSmsAlertToRoute(routeId, alert, options = {}) {
   const numericRouteId = routeIdNumber(routeId);
   if (numericRouteId === null) return;
 
@@ -272,7 +287,7 @@ async function sendSmsAlertToRoute(routeId, alert) {
   const alertIdNumber = alert.id ?? (alert.alertId ? Number(String(alert.alertId).replace(/\D/g, '')) : null);
 
   const recipients = await pool.query(
-    `SELECT d.id AS device_id, d.conductor_phone
+    `SELECT d.id AS device_id, d.conductor_phone, d.vehicle_id, v.route_id
      FROM devices d
      JOIN vehicles v ON v.plate_number = d.vehicle_id
      WHERE v.route_id = $1
@@ -281,13 +296,17 @@ async function sendSmsAlertToRoute(routeId, alert) {
     [numericRouteId],
   );
 
-  for (const recipient of recipients.rows) {
+  let selected = recipients.rows;
+  if (options.recipientFilter) selected = selected.filter(options.recipientFilter);
+
+  for (const recipient of selected) {
     try {
       await dispatchOne({
         alertId: alertIdNumber,
         deviceId: recipient.device_id,
         toNumber: recipient.conductor_phone,
         message,
+        congestion: alert.kind === 'congestion',
       });
     } catch (error) {
       console.error('SMS dispatch failed:', error);

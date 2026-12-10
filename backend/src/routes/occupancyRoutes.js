@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const occupancy = require('../services/occupancy');
+const vehicles = require('../services/vehicles');
 const pool = require('../db');
 const { authenticateDevice } = require('../middleware/auth');
 const { rateLimit } = require('../middleware/rateLimit');
@@ -31,6 +32,17 @@ router.post(
       if (code === 500) console.error('Failed to apply occupancy override:', err);
       return res.status(code).json({ error: err.message || 'Internal server error' });
     }
+  },
+);
+
+router.post(
+  '/vehicles/:id/shift',
+  authenticateDevice,
+  rateLimit({ scope: 'shift-toggle', max: 30 }),
+  (req, res) => {
+    const active = req.body?.active === true;
+    vehicles.setShift(req.params.id, active);
+    return res.json({ success: true, vehicleId: req.params.id, active });
   },
 );
 

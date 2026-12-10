@@ -20,7 +20,17 @@ function toApiAlert(row) {
   };
 }
 
-async function createAlert({ kind, subtype = null, routeId, segmentId = null, lat = null, lng = null, message }) {
+async function createAlert({
+  kind,
+  subtype = null,
+  routeId,
+  segmentId = null,
+  lat = null,
+  lng = null,
+  message,
+  smsMessage = null,
+  deliverSms = true,
+}) {
   const hasPoint = typeof lat === 'number' && typeof lng === 'number';
   const result = await pool.query(
     `INSERT INTO alerts (kind, subtype, route_id, segment_id, geom, message)
@@ -38,10 +48,12 @@ async function createAlert({ kind, subtype = null, routeId, segmentId = null, la
 
   // SMS downlink: conductors on this route with consent get a 160-char warning,
   // which works over basic cellular coverage with no mobile data.
-  const smsPayload = { ...alert, id: result.rows[0].id };
-  sendSmsAlertToRoute(routeId, smsPayload).catch(err =>
-    console.error('SMS dispatch failed:', err),
-  );
+  if (deliverSms) {
+    const smsPayload = { ...alert, id: result.rows[0].id, smsMessage };
+    sendSmsAlertToRoute(routeId, smsPayload).catch(err =>
+      console.error('SMS dispatch failed:', err),
+    );
+  }
 
   return alert;
 }

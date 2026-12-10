@@ -200,6 +200,22 @@ export const resetOccupancy = async (vehicleId: string): Promise<boolean> => {
   }
 };
 
+export const setVehicleShift = async (
+  vehicleId: string,
+  active: boolean,
+): Promise<boolean> => {
+  try {
+    const response = await apiFetch(
+      `/api/v1/vehicles/${encodeURIComponent(vehicleId)}/shift`,
+      { method: 'POST', body: JSON.stringify({ active }) },
+    );
+    return response.ok;
+  } catch (error) {
+    console.error('Network error updating shift:', error);
+    return false;
+  }
+};
+
 export const submitCashFareOccupancy = async (payload: {
   vehicleId: string;
   routeId: number;

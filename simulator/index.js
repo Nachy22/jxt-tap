@@ -329,12 +329,35 @@ async function main() {
     `Loaded ${routes.length} routes and ${fleet.length} simulated buses. Target: ${opts.baseUrl} (interval=${opts.intervalMs}ms, dryRun=${opts.dryRun})`,
   );
 
+  const base = opts.baseUrl.replace(/\/$/, '');
+  if (!opts.dryRun) {
+    await Promise.all(
+      fleet.map(bus => postJson(`${base}/api/v1/vehicles/${encodeURIComponent(bus.vehicleId)}/shift`, { active: true })),
+    );
+  }
+
   await runTick(opts, fleet, startTimeMs, simState);
-  if (opts.once) return;
+  if (opts.once) {
+    if (!opts.dryRun) {
+      await Promise.all(
+        fleet.map(bus => postJson(`${base}/api/v1/vehicles/${encodeURIComponent(bus.vehicleId)}/shift`, { active: false })),
+      );
+    }
+    return;
+  }
 
   setInterval(() => {
     runTick(opts, fleet, startTimeMs, simState);
   }, opts.intervalMs);
+
+  const stopShifts = () => {
+    if (opts.dryRun) return;
+    Promise.all(
+      fleet.map(bus => postJson(`${base}/api/v1/vehicles/${encodeURIComponent(bus.vehicleId)}/shift`, { active: false })),
+    ).finally(() => process.exit(0));
+  };
+  process.once('SIGINT', stopShifts);
+  process.once('SIGTERM', stopShifts);
 }
 
 if (require.main === module) {

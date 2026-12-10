@@ -17,7 +17,7 @@ import {
   setSetting,
 } from './OfflineDb';
 import { ensureDeviceRegistered } from './DeviceService';
-import { sendPings } from './ApiService';
+import { sendPings, setVehicleShift } from './ApiService';
 import { syncPendingOccupancy, requestOccupancyReset } from './OccupancyService';
 
 export type TrackingState = {
@@ -311,9 +311,12 @@ export const startTrip = async (params: TrackingParams): Promise<void> => {
     /* registration retries are harmless; demo mode needs no token */
   }
 
+  setVehicleShift(params.vehicleId, true).catch(() => {});
+
+  const startedAt = new Date().toISOString();
   patchState({
     active: true,
-    startedAt: new Date().toISOString(),
+    startedAt,
     lastError: null,
   });
   await persistActive(true, params);
@@ -359,6 +362,7 @@ export const stopTrip = async (): Promise<void> => {
   }
 
   patchState({ active: false, startedAt: null });
+  if (vehicleId) await setVehicleShift(vehicleId, false).catch(() => {});
   await persistActive(false);
   await flushPendingPings(); // push anything still queued
   if (vehicleId) await requestOccupancyReset(vehicleId); // forced empty on trip stop
