@@ -1,14 +1,61 @@
 import { open } from '@op-engineering/op-sqlite';
+import { MAX_PENDING_PINGS } from '../config';
 
 const db = open({ name: 'jxttap-offline.db' });
 
-// Create the offline queue table if it doesn't exist yet
+// Create the offline tables if they don't exist yet
 db.execute(`
   CREATE TABLE IF NOT EXISTS pending_transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     card_uid TEXT NOT NULL,
     driver_id INTEGER NOT NULL,
     created_at TEXT NOT NULL
+  );
+`);
+
+db.execute(`
+  CREATE TABLE IF NOT EXISTS pending_pings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ping_id TEXT NOT NULL UNIQUE,
+    vehicle_id TEXT NOT NULL,
+    route_id TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    speed_kmh REAL,
+    heading REAL,
+    accuracy REAL,
+    recorded_at TEXT NOT NULL
+  );
+`);
+
+db.execute(`
+  CREATE TABLE IF NOT EXISTS alert_history (
+    alert_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    subtype TEXT,
+    route_id TEXT,
+    segment_id TEXT,
+    lat REAL,
+    lng REAL,
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    acknowledged INTEGER NOT NULL DEFAULT 0
+  );
+`);
+
+db.execute(`
+  CREATE TABLE IF NOT EXISTS pending_occupancy (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action_type TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+`);
+
+db.execute(`
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
   );
 `);
 
@@ -19,7 +66,36 @@ export type PendingTransaction = {
   created_at: string;
 };
 
-// Adds a tap to the offline queue
+export type PendingPing = {
+  id: number;
+  ping_id: string;
+  vehicle_id: string;
+  route_id: string;
+  lat: number;
+  lng: number;
+  speed_kmh: number | null;
+  heading: number | null;
+  accuracy: number | null;
+  recorded_at: string;
+};
+
+export type StoredAlert = {
+  alert_id: string;
+  kind: string;
+  subtype: string | null;
+  route_id: string | null;
+  segment_id: string | null;
+  lat: number | null;
+  lng: number | null;
+  message: string;
+  created_at: string;
+  acknowledged: number;
+};
+
+export type NewPing = Omit<PendingPing, 'id'>;
+
+// --- Fares -----------------------------------------------------------------
+
 export const queueTransaction = async (cardUid: string, driverId: number) => {
   await db.execute(
     `INSERT INTO pending_transactions (card_uid, driver_id, created_at) VALUES (?, ?, ?)`,
@@ -27,7 +103,6 @@ export const queueTransaction = async (cardUid: string, driverId: number) => {
   );
 };
 
-// Gets all queued transactions waiting to sync
 export const getQueuedTransactions = async () => {
   const result = await db.execute(
     `SELECT * FROM pending_transactions ORDER BY id ASC`,
@@ -35,18 +110,148 @@ export const getQueuedTransactions = async () => {
   return (result.rows ?? []) as unknown as PendingTransaction[];
 };
 
-// Removes a transaction from the queue once it's been synced successfully
 export const removeQueuedTransaction = async (id: number) => {
   await db.execute(`DELETE FROM pending_transactions WHERE id = ?`, [id]);
 };
 
-// Gets how many transactions are currently waiting to sync
 export const getQueuedCount = async () => {
   const result = await db.execute(
     `SELECT COUNT(*) as count FROM pending_transactions`,
   );
   const rows = (result.rows ?? []) as unknown as { count: number }[];
   return rows[0]?.count ?? 0;
+};
+
+// --- Location pings --------------------------------------------------------
+
+export const queuePing = async (ping: NewPing) => {
+  await db.execute(
+    `INSERT OR IGNORE INTO pending_pings
+       (ping_id, vehicle_id, route_id, lat, lng, speed_kmh, heading, accuracy, recorded_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      ping.ping_id,
+      ping.vehicle_id,
+      ping.route_id,
+      ping.lat,
+      ping.lng,
+      ping.speed_kmh,
+      ping.heading,
+      ping.accuracy,
+      ping.recorded_at,
+    ],
+  );
+
+  await pruneOldPings();
+};
+
+export const pruneOldPings = async () => {
+  const result = await db.execute(`SELECT COUNT(*) as count FROM pending_pings`);
+  const rows = (result.rows ?? []) as unknown as { count: number }[];
+  const overflow = (rows[0]?.count ?? 0) - MAX_PENDING_PINGS;
+  if (overflow <= 0) return;
+
+  // Keep paid fares safe elsewhere; inside the ping cap, drop the oldest.
+  await db.execute(
+    `DELETE FROM pending_pings WHERE id IN (
+       SELECT id FROM pending_pings ORDER BY recorded_at ASC, id ASC LIMIT ?
+     )`,
+    [overflow],
+  );
+};
+
+export const getQueuedPings = async (limit = 100) => {
+  const result = await db.execute(
+    `SELECT * FROM pending_pings ORDER BY recorded_at ASC, id ASC LIMIT ?`,
+    [limit],
+  );
+  return (result.rows ?? []) as unknown as PendingPing[];
+};
+
+export const removeQueuedPings = async (ids: number[]) => {
+  if (ids.length === 0) return;
+  const placeholders = ids.map(() => '?').join(',');
+  await db.execute(
+    `DELETE FROM pending_pings WHERE id IN (${placeholders})`,
+    ids,
+  );
+};
+
+export const getQueuedPingCount = async () => {
+  const result = await db.execute(
+    `SELECT COUNT(*) as count FROM pending_pings`,
+  );
+  const rows = (result.rows ?? []) as unknown as { count: number }[];
+  return rows[0]?.count ?? 0;
+};
+
+// --- Alerts ----------------------------------------------------------------
+
+export const getStoredAlert = async (alertId: string) => {
+  const result = await db.execute(
+    `SELECT * FROM alert_history WHERE alert_id = ?`,
+    [alertId],
+  );
+  const rows = (result.rows ?? []) as unknown as StoredAlert[];
+  return rows[0] ?? null;
+};
+
+export const saveAlert = async (
+  alert: Omit<StoredAlert, 'acknowledged'>,
+) => {
+  await db.execute(
+    `INSERT OR IGNORE INTO alert_history
+       (alert_id, kind, subtype, route_id, segment_id, lat, lng, message, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      alert.alert_id,
+      alert.kind,
+      alert.subtype,
+      alert.route_id,
+      alert.segment_id,
+      alert.lat,
+      alert.lng,
+      alert.message,
+      alert.created_at,
+    ],
+  );
+};
+
+export const markAlertAcknowledged = async (alertId: string) => {
+  await db.execute(
+    `UPDATE alert_history SET acknowledged = 1 WHERE alert_id = ?`,
+    [alertId],
+  );
+};
+
+export const getAlertHistory = async (limit = 50) => {
+  const result = await db.execute(
+    `SELECT * FROM alert_history ORDER BY created_at DESC LIMIT ?`,
+    [limit],
+  );
+  return (result.rows ?? []) as unknown as StoredAlert[];
+};
+
+// --- Settings --------------------------------------------------------------
+
+export const getSetting = async (key: string) => {
+  const result = await db.execute(`SELECT value FROM settings WHERE key = ?`, [
+    key,
+  ]);
+  const rows = (result.rows ?? []) as unknown as { value: string }[];
+  return rows[0]?.value ?? null;
+};
+
+export const setSetting = async (key: string, value: string) => {
+  await db.execute(
+    `INSERT INTO settings (key, value) VALUES (?, ?)
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+    [key, value],
+  );
+};
+
+export const removeSetting = async (key: string) => {
+  await db.execute(`DELETE FROM settings WHERE key = ?`, [key]);
 };
 
 export default db;

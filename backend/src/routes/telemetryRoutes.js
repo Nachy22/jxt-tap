@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { recordPings, recordEvents } = require('../controllers/telemetryController');
+const { acknowledgeAlert } = require('../controllers/alertController');
 const {
   getRoutes,
   getSegmentsStatus,
@@ -9,6 +10,20 @@ const {
   getBusyStops,
   getPeakHours,
 } = require('../controllers/mobilityController');
+const { authenticateDevice } = require('../middleware/auth');
+const { rateLimit } = require('../middleware/rateLimit');
+
+// Data coming in (driver app + simulator). Token required unless DEMO_MODE.
+router.post('/pings', authenticateDevice, rateLimit({ scope: 'pings', max: 60 }), recordPings);
+router.post('/events', authenticateDevice, rateLimit({ scope: 'events', max: 60 }), recordEvents);
+
+// Alert acknowledgements (driver app). Token required unless DEMO_MODE.
+router.post(
+  '/alerts/:alertId/ack',
+  authenticateDevice,
+  rateLimit({ scope: 'acks', max: 30 }),
+  acknowledgeAlert,
+);
 
 // Data coming in (driver app + simulator)
 router.post('/pings', recordPings);

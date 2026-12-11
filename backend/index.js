@@ -8,6 +8,10 @@ const transactionRoutes = require('./src/routes/transactionRoutes');
 const driverRoutes = require('./src/routes/driverRoutes');
 const routeRoutes = require('./src/routes/routeRoutes');
 const telemetryRoutes = require('./src/routes/telemetryRoutes');
+const deviceRoutes = require('./src/routes/deviceRoutes');
+const smsRoutes = require('./src/routes/smsRoutes');
+const occupancyRoutes = require('./src/routes/occupancyRoutes');
+const congestionRoutes = require('./src/routes/congestionRoutes');
 const realtime = require('./src/realtime');
 const network = require('./src/services/network');
 const congestion = require('./src/services/congestion');
@@ -29,6 +33,10 @@ app.use('/routes', routeRoutes);
 
 // JxtTap 2.0: GPS pings, trip events and dashboard data (see API_CONTRACT.md)
 app.use('/api/v1', telemetryRoutes);
+app.use('/api/v1', deviceRoutes);
+app.use('/api/v1', smsRoutes);
+app.use('/api/v1', occupancyRoutes);
+app.use('/api/v1', congestionRoutes);
 
 // JxtTap 2.0: load routes.geojson and start live updates (Socket.IO)
 network.load();
@@ -41,7 +49,9 @@ pool.query('SELECT NOW()', (err, res) => {
     console.error('Database connection failed:', err);
   } else {
     console.log('Database connected successfully:', res.rows[0]);
-    congestion.start();
+    const schedulerMode = process.env.CONGESTION_SCHEDULER || 'inline'; // inline | external | off
+    if (schedulerMode === 'inline') congestion.start();
+    else console.log(`Congestion scheduler: ${schedulerMode}`);
   }
 });
 

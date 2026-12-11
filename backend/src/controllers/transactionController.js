@@ -1,10 +1,15 @@
 const pool = require('../db');
+const occupancy = require('../services/occupancy');
 
 const processTransaction = async (req, res) => {
   const { cardUid, driverId } = req.body;
 
   if (!cardUid || !driverId) {
     return res.status(400).json({ error: 'cardUid and driverId are required' });
+  }
+
+  if (req.device && Number(req.device.driver_id) !== Number(driverId)) {
+    return res.status(403).json({ error: 'Device is not registered for this driver' });
   }
 
   const client = await pool.connect();
@@ -108,6 +113,14 @@ const processTransaction = async (req, res) => {
     // JxtTap 2.0: also record this boarding as a 'tap' event for demand data
     const routeCode = `R${current_route_id}`;
     const stopCode = `${routeCode}-S${String(from_seq).padStart(2, '0')}`;
+    const toSeqResult = await client.query(
+      `SELECT sequence_order FROM stops WHERE id = $1`,
+      [current_to_stop_id],
+    );
+    const toSeq = toSeqResult.rows[0]?.sequence_order;
+    const alightStopCode = toSeq
+      ? `${routeCode}-S${String(toSeq).padStart(2, '0')}`
+      : null;
     await client.query(
       `INSERT INTO trip_events (vehicle_id, route_id, type, stop_id, recorded_at, source)
        VALUES (
@@ -118,6 +131,23 @@ const processTransaction = async (req, res) => {
     );
 
     await client.query('COMMIT');
+
+    try {
+      const vehicleResult = await client.query(
+        `SELECT plate_number FROM vehicles WHERE driver_id = $1 ORDER BY id LIMIT 1`,
+        [driverId],
+      );
+      const vehicleId = vehicleResult.rows[0]?.plate_number || `DRIVER-${driverId}`;
+      await occupancy.addLeg({
+        vehicleId,
+        routeId: routeCode,
+        boardStopId: stopCode,
+        alightStopId: alightStopCode,
+        kind: 'paid',
+      });
+    } catch (occupancyErr) {
+      console.error('Paid fare recorded but occupancy update failed:', occupancyErr);
+    }
 
     return res.status(200).json({
       success: true,

@@ -98,6 +98,76 @@
       </aside>
     </section>
 
+    <section class="main-grid congestion-section">
+      <div class="card">
+        <div class="card-header">
+          <h2>Congestion Segments</h2>
+          <span class="muted">active, cleared, unknown + telemetry age</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Segment</th><th>State</th><th>Severity</th><th>Speed</th><th>Vehicles</th><th>Age</th></tr>
+            </thead>
+            <tbody id="congestionBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <aside class="card">
+        <div class="card-header">
+          <h2>State Changes</h2>
+          <span id="segmentHistoryTitle" class="muted">Choose a segment</span>
+        </div>
+        <ul id="segmentHistory" class="alerts-list"></ul>
+      </aside>
+    </section>
+
+    <section class="analytics-grid">
+      <div class="card">
+        <div class="card-header">
+          <h2>Fleet</h2>
+          <span class="muted">Last-seen age &amp; stop/offline status</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Vehicle</th>
+                <th>Route</th>
+                <th>Status</th>
+                <th>Speed</th>
+                <th>Occupancy</th>
+                <th>Last Seen</th>
+                <th>Source</th>
+              </tr>
+            </thead>
+            <tbody id="vehicleFleetBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>SMS Dispatch Log</h2>
+          <span id="smsLogUpdated" class="muted">–</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Sent</th>
+                <th>Alert</th>
+                <th>Route</th>
+                <th>Status</th>
+                <th>Recipient</th>
+              </tr>
+            </thead>
+            <tbody id="smsLogBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <section class="analytics-grid">
       <div class="card">
         <div class="card-header">

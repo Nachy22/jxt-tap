@@ -1,6 +1,7 @@
 const pool = require('../db');
 const network = require('../services/network');
 const vehicles = require('../services/vehicles');
+const occupancy = require('../services/occupancy');
 const { createAlert } = require('../services/alerts');
 
 const EVENT_TYPES = ['tap', 'cash_fare', 'full', 'seats_available', 'incident'];
@@ -14,8 +15,23 @@ const INCIDENT_LABELS = {
 const FULL_ALERT_COOLDOWN_MS = 10 * 60 * 1000; // at most one "full" alert per stop every 10 min
 const lastFullAlertAt = new Map(); // stopId -> time
 
+const MAX_PINGS_PER_BATCH = 500;
+const MAX_EVENTS_PER_BATCH = 200;
+
 const isNum = v => typeof v === 'number' && !Number.isNaN(v);
 const sourceOf = item => (item.source === 'sim' ? 'sim' : 'device');
+
+function nextStopId(routeId, stopId) {
+  const stops = network.getRoute(routeId)?.stops || [];
+  const idx = stops.findIndex(stop => stop.stopId === stopId);
+  if (idx < 0) return stops[0]?.stopId || null;
+  return stops[Math.min(idx + 1, stops.length - 1)]?.stopId || null;
+}
+
+// A device token is tied to one vehicle; it may not report for another one.
+const deviceOwnsAll = (req, items) =>
+  !req.device ||
+  items.every(item => (item.vehicleId || item.vehicle_id) === req.device.vehicle_id);
 
 // POST /api/v1/pings — batch of GPS points from driver app or simulator
 const recordPings = async (req, res) => {
@@ -23,24 +39,39 @@ const recordPings = async (req, res) => {
   if (!Array.isArray(pings) || pings.length === 0) {
     return res.status(400).json({ error: 'pings must be a non-empty array' });
   }
-  const bad = pings.find(p => !p.vehicleId || !p.routeId || !isNum(p.lat) || !isNum(p.lng) || !p.timestamp);
+  if (pings.length > MAX_PINGS_PER_BATCH) {
+    return res.status(413).json({ error: `at most ${MAX_PINGS_PER_BATCH} pings per batch` });
+  }
+  const bad = pings.find(
+    p => !(p.vehicleId || p.vehicle_id) || !(p.routeId || p.route_id) || !isNum(p.lat) || !isNum(p.lng) || !p.timestamp,
+  );
   if (bad) {
     return res.status(400).json({ error: 'each ping needs vehicleId, routeId, lat, lng and timestamp' });
   }
+  if (!deviceOwnsAll(req, pings)) {
+    return res.status(403).json({ error: 'Device is not allowed to report for this vehicle' });
+  }
 
   try {
-    // One query for the whole batch (much faster than one query per ping)
+    // One query for the whole batch (much faster than one query per ping).
+    // ping_id makes offline re-sends idempotent: duplicates are ignored.
     await pool.query(
-      `INSERT INTO location_pings (vehicle_id, route_id, geom, speed_kmh, recorded_at, source)
-       SELECT v, r, ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography, s, t, src
-       FROM UNNEST($1::text[], $2::text[], $3::float8[], $4::float8[], $5::real[], $6::timestamptz[], $7::text[])
-            AS x(v, r, lng, lat, s, t, src)`,
+      `INSERT INTO location_pings
+         (ping_id, vehicle_id, route_id, geom, speed_kmh, heading, accuracy, recorded_at, source)
+       SELECT pid, v, r, ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography, s, h, a, t, src
+       FROM UNNEST($1::text[], $2::text[], $3::text[], $4::float8[], $5::float8[],
+                   $6::real[], $7::real[], $8::real[], $9::timestamptz[], $10::text[])
+            AS x(pid, v, r, lng, lat, s, h, a, t, src)
+       ON CONFLICT (ping_id) DO NOTHING`,
       [
-        pings.map(p => p.vehicleId),
-        pings.map(p => p.routeId),
+        pings.map(p => (p.ping_id ? String(p.ping_id) : p.pingId ? String(p.pingId) : p.clientId ? String(p.clientId) : null)),
+        pings.map(p => p.vehicleId || p.vehicle_id),
+        pings.map(p => p.routeId || p.route_id),
         pings.map(p => p.lng),
         pings.map(p => p.lat),
-        pings.map(p => (isNum(p.speedKmh) ? p.speedKmh : null)),
+        pings.map(p => (isNum(p.speedKmh) ? p.speedKmh : isNum(p.speed) ? p.speed : null)),
+        pings.map(p => (isNum(p.heading) ? p.heading : null)),
+        pings.map(p => (isNum(p.accuracy) ? p.accuracy : null)),
         pings.map(p => p.timestamp),
         pings.map(sourceOf),
       ],
@@ -53,10 +84,28 @@ const recordPings = async (req, res) => {
   // Live update: latest position of each bus in this batch
   const latestByVehicle = new Map();
   for (const p of pings) {
-    const prev = latestByVehicle.get(p.vehicleId);
-    if (!prev || Date.parse(p.timestamp) >= Date.parse(prev.timestamp)) latestByVehicle.set(p.vehicleId, p);
+    const vehicleId = p.vehicleId || p.vehicle_id;
+    const routeId = p.routeId || p.route_id;
+    const prev = latestByVehicle.get(vehicleId);
+    if (!prev || Date.parse(p.timestamp) >= Date.parse(prev.timestamp)) {
+      latestByVehicle.set(vehicleId, {
+        ...p,
+        vehicleId,
+        routeId,
+        speedKmh: isNum(p.speedKmh) ? p.speedKmh : isNum(p.speed) ? p.speed : p.speedKmh,
+      });
+    }
   }
   for (const p of latestByVehicle.values()) vehicles.updatePosition(p);
+
+  const orderedPings = [...pings].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+  for (const p of orderedPings) {
+    try {
+      await occupancy.processPing(p);
+    } catch (err) {
+      console.error('Failed to update occupancy:', err);
+    }
+  }
 
   return res.status(202).json({ accepted: pings.length });
 };
@@ -66,6 +115,9 @@ const recordEvents = async (req, res) => {
   const { events } = req.body;
   if (!Array.isArray(events) || events.length === 0) {
     return res.status(400).json({ error: 'events must be a non-empty array' });
+  }
+  if (events.length > MAX_EVENTS_PER_BATCH) {
+    return res.status(413).json({ error: `at most ${MAX_EVENTS_PER_BATCH} events per batch` });
   }
   for (const e of events) {
     if (!e.vehicleId || !e.routeId || !e.timestamp || !EVENT_TYPES.includes(e.type)) {
@@ -77,6 +129,9 @@ const recordEvents = async (req, res) => {
     if ((e.type === 'tap' || e.type === 'cash_fare') && !e.stopId) {
       return res.status(400).json({ error: 'tap and cash_fare events need a stopId' });
     }
+  }
+  if (!deviceOwnsAll(req, events)) {
+    return res.status(403).json({ error: 'Device is not allowed to report for this vehicle' });
   }
 
   try {
@@ -111,7 +166,31 @@ const recordEvents = async (req, res) => {
   for (const e of events) {
     try {
       if (e.type === 'full' || e.type === 'seats_available') {
-        vehicles.updateStatus(e.vehicleId, e.type);
+        vehicles.updateStatus(e.vehicleId || e.vehicle_id, e.type);
+      }
+
+      const vehicleId = e.vehicleId || e.vehicle_id;
+      const routeId = e.routeId || e.route_id;
+      if (e.stopId) vehicles.updateLastStop(vehicleId, routeId, e.stopId);
+      if (e.type === 'full' && sourceOf(e) === 'sim') {
+        await occupancy.applyManualOverride(vehicleId, 'full');
+      }
+      if (e.type === 'seats_available' && sourceOf(e) === 'sim') {
+        await occupancy.applyManualOverride(vehicleId, 'seats');
+      }
+
+      if (e.type === 'cash_fare' || (e.type === 'tap' && sourceOf(e) === 'sim')) {
+        const boardStopId = e.stopId;
+        const alightStopId =
+          e.alightStopId || e.alight_stop_id || e.toStopId || e.to_stop_id ||
+          nextStopId(routeId, boardStopId);
+        await occupancy.addLeg({
+          vehicleId,
+          routeId,
+          boardStopId,
+          alightStopId,
+          kind: e.type === 'cash_fare' ? 'cash' : 'sim',
+        });
       }
 
       if (e.type === 'incident') {

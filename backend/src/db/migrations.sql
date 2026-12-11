@@ -135,3 +135,59 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_pings_time ON location_pings (recorded_at);
+
+-- ===== JxtTap 2.0: device auth + alert acknowledgements =====
+CREATE TABLE IF NOT EXISTS devices (
+  id          BIGSERIAL PRIMARY KEY,
+  device_id   TEXT UNIQUE NOT NULL,
+  driver_id   INTEGER NOT NULL REFERENCES drivers(id) ON DELETE CASCADE,
+  vehicle_id  TEXT NOT NULL,            -- vehicles.plate_number, as used in telemetry
+  token_hash  TEXT UNIQUE NOT NULL,     -- sha256 of the bearer token
+  conductor_phone TEXT,                 -- conductor SMS number, only with consent
+  sms_consent BOOLEAN NOT NULL DEFAULT false,
+  consent_recorded_at TIMESTAMPTZ,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_devices_driver ON devices (driver_id);
+
+CREATE TABLE IF NOT EXISTS alert_acks (
+  id          BIGSERIAL PRIMARY KEY,
+  alert_id    BIGINT NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
+  device_id   BIGINT REFERENCES devices(id) ON DELETE SET NULL,
+  acked_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (alert_id, device_id)
+);
+CREATE INDEX IF NOT EXISTS idx_alert_acks_alert ON alert_acks (alert_id);
+
+-- Client-generated ids make offline ping re-sends idempotent.
+ALTER TABLE location_pings ADD COLUMN IF NOT EXISTS ping_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pings_ping_id ON location_pings (ping_id);
+-- Sensor fields reported by phones (not used for congestion yet).
+ALTER TABLE location_pings ADD COLUMN IF NOT EXISTS heading REAL;
+ALTER TABLE location_pings ADD COLUMN IF NOT EXISTS accuracy REAL;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS conductor_phone TEXT;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS sms_consent BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS consent_recorded_at TIMESTAMPTZ;
+
+-- ===== SMS dispatch log (conductor downlink) =====
+CREATE TABLE IF NOT EXISTS sms_messages (
+  id          BIGSERIAL PRIMARY KEY,
+  alert_id    BIGINT REFERENCES alerts(id) ON DELETE SET NULL,
+  device_id   BIGINT REFERENCES devices(id) ON DELETE SET NULL,
+  to_number   TEXT NOT NULL,            -- conductor phone, never exposed publicly
+  message     TEXT NOT NULL,            -- max 160 chars
+  status      TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'delivered', 'failed')),
+  provider_message_id TEXT,
+  provider_receipt JSONB,
+  error       TEXT,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at     TIMESTAMPTZ,
+  delivered_at TIMESTAMPTZ,
+  failed_at   TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_sms_created ON sms_messages (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sms_device_day ON sms_messages (device_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_sms_provider ON sms_messages (provider_message_id);
